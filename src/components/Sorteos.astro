@@ -26,7 +26,7 @@ const THUMBS = 3;
       <div data-reveal>
         <Rail label="Próximo sorteo y sorteos realizados">
           {nextDraw && (
-            <article class="card clay upcoming">
+            <article class="card clay upcoming" data-upcoming>
               <header>
                 <span class="badge">Próximo sorteo</span>
                 <b>{fmtDate(nextDraw.date)}</b>

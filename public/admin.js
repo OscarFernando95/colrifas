@@ -8,6 +8,7 @@
       if (v === false || v == null) continue;
       if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
       else if (k === 'class') el.className = v;
+      else if (k.startsWith('aria-') || k.startsWith('data-') || k === 'role') el.setAttribute(k, v === true ? 'true' : String(v));
       else el[k] = v;
     }
     for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
@@ -28,7 +29,7 @@
       : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && path !== '/api/admin/login') location.reload();
-    if (!res.ok) throw new Error(data.error || 'Algo salió mal.');
+    if (!res.ok) { const e = new Error(data.error || 'Algo salió mal.'); e.code = data.code; throw e; }
     return data;
   };
 
@@ -76,7 +77,11 @@
   };
 
   const go = (hash) => { location.hash = hash; };
-  const reload = async () => { content = await api('/api/admin/content'); };
+  let contentError = '';
+  const reload = async () => {
+    try { content = await api('/api/admin/content'); contentError = ''; }
+    catch (err) { content = null; contentError = err.message; throw err; }
+  };
 
   /** Guarda solo las secciones indicadas. El servidor las une con lo que hay en GitHub. */
   async function save(changes, okMsg) {
@@ -153,17 +158,41 @@
   }
 
   // ---------- Inicio ----------
+  /** Kit que comparten los módulos externos (como el de números) para dibujar con el mismo estilo del panel. */
+  const kit = () => ({ h, api, say, go, field, textInput, back, actions });
+
+  function numerosCard() {
+    const sub = h('span', {}, 'Cargando…');
+    const card = h('button', { class: 'module', type: 'button', onclick: () => go('#numeros') }, h('b', {}, 'Números y reservas'), sub);
+    const mod = window.AdminModules?.numeros;
+    if (mod) mod(kit()).summary().then((t) => { sub.textContent = t; });
+    else sub.textContent = 'No disponible';
+    return card;
+  }
+
+  function estadisticasCard() {
+    const card = h('button', { class: 'module', type: 'button', onclick: () => go('#estadisticas') },
+      h('b', {}, 'Estadísticas de clientes'), h('span', {}, 'Quiénes más compran, participan y pagan a tiempo'));
+    return card;
+  }
+
   function homeView() {
+    if (!content) {
+      return [
+        h('div', { class: 'modules' }, numerosCard(), estadisticasCard()),
+        h('p', { class: 'hint', style: 'margin-top:16px' }, `El contenido de la web (sorteos, testimonios, enlace) no está disponible ahora: ${contentError}`),
+      ];
+    }
     const nd = content.nextDraw;
     const modules = [
       ['#whatsapp', 'Link de WhatsApp', content.whatsappUrl.replace('https://', '').slice(0, 42)],
-      ['#proximo', 'Próximo sorteo', nd ? `${fmtDate(nd.date)} · ${Object.keys(nd.prizes).length} premio(s)` : 'Sin sorteo programado'],
+      ['#proximo', 'Próximo sorteo (anuncio, opcional)', nd ? `${fmtDate(nd.date)} · ${Object.keys(nd.prizes).length} premio(s)` : 'Sin sorteo programado'],
       ['#realizados', 'Sorteos realizados', `${total()} en total · ${content.draws.length} visibles en la web`],
       ['#testimonios', 'Testimonios y evidencias', `${content.testimonials.length} publicados`],
     ];
     return [
       h('div', { class: 'stat' }, h('b', {}, String(total())), h('span', { class: 'hint' }, total() === 1 ? 'sorteo realizado' : 'sorteos realizados')),
-      h('div', { class: 'modules' }, modules.map(([to, title, sub]) =>
+      h('div', { class: 'modules' }, numerosCard(), estadisticasCard(), modules.map(([to, title, sub]) =>
         h('button', { class: 'module', type: 'button', onclick: () => go(to) }, h('b', {}, title), h('span', {}, sub)))),
       h('p', { class: 'hint', style: 'margin-top:16px' }, 'Cada cambio se guarda por separado y el sitio se actualiza solo en cerca de 1 minuto.'),
     ];
@@ -286,19 +315,29 @@
   function drawEditView(id) {
     const existing = id === 'nuevo' ? null : content.draws.find((d) => d.id === id);
     if (id !== 'nuevo' && !existing) return (go('#realizados'), []);
-    const form = drawForm(existing || { id: newId('sorteo'), date: today(), number: '', note: '', images: [], results: {} }, 'done');
+    // Si viene de "Publicar en la web" (módulo de números), el formulario llega con el resultado y los ganadores ya puestos.
+    let prefill = null;
+    if (!existing) {
+      // Se usa una sola vez: si el equipo sale sin guardar, no debe reaparecer después en un formulario normal.
+      try { prefill = JSON.parse(sessionStorage.getItem('adm_prefill') || 'null'); sessionStorage.removeItem('adm_prefill'); } catch { prefill = null; }
+    }
+    const form = drawForm(existing || (prefill
+      ? { id: newId('sorteo'), date: prefill.date, number: prefill.number || '', note: prefill.note || '', images: [], results: prefill.results || {} }
+      : { id: newId('sorteo'), date: today(), number: '', note: '', images: [], results: {} }), 'done');
     return [
-      back('#realizados', '← Volver a sorteos realizados'),
+      back(prefill ? '#numeros/sorteos' : '#realizados', prefill ? '← Volver a números y reservas' : '← Volver a sorteos realizados'),
       h('div', { class: 'card' },
-        h('h2', {}, existing ? 'Editar sorteo realizado' : 'Registrar sorteo realizado'),
+        h('h2', {}, existing ? 'Editar sorteo realizado' : prefill ? 'Publicar resultado en la web' : 'Registrar sorteo realizado'),
+        prefill ? h('p', { class: 'hint' }, 'Ya trae la fecha, el resultado de la lotería, los premios y los ganadores (con el celular oculto). Agrega las fotos de evidencia y publica. Se quita también el "Próximo sorteo" de la portada.') : null,
         form.el,
         actions(async () => {
           const draw = form.collect();
           if (!existing && !confirmDrop(draw)) return;
           const draws = existing ? content.draws.map((d) => (d.id === draw.id ? draw : d)) : [draw, ...content.draws];
-          await save({ draws });
+          // Al publicar un resultado, el aviso de "Próximo sorteo" de la portada ya no corresponde.
+          await save(prefill ? { draws, nextDraw: null } : { draws }, prefill ? 'Resultado publicado en la web.' : undefined);
           go('#realizados');
-        }, '#realizados')),
+        }, prefill ? '#numeros/sorteos' : '#realizados')),
     ];
   }
 
@@ -354,10 +393,39 @@
 
   // ---------- Rutas ----------
   async function route() {
-    const [page, arg] = location.hash.slice(1).split('/');
-    try { await reload(); } catch (err) { say(err.message, false); return; }
+    const parts = location.hash.slice(1).split('/');
+    const [page, arg] = parts;
+    const main = document.querySelector('main');
+
+    // Números y reservas: tiene su propio módulo y no depende del contenido de GitHub.
+    if (page === 'estadisticas') {
+      const mod = window.AdminModules?.estadisticas;
+      if (!mod) { say('No se cargó el módulo de estadísticas. Recarga la página.', false); return; }
+      main.classList.add('wide');
+      const out = await mod(kit()).view(parts);
+      view.textContent = '';
+      view.append(...[out].flat());
+      app.hidden = false;
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (page === 'numeros') {
+      const mod = window.AdminModules?.numeros;
+      if (!mod) { say('No se cargó el módulo de números. Recarga la página.', false); return; }
+      main.classList.add('wide');
+      const out = await mod(kit()).view(parts);
+      view.textContent = '';
+      view.append(...[out].flat());
+      app.hidden = false;
+      window.scrollTo(0, 0);
+      return;
+    }
+    main.classList.remove('wide');
+
+    try { await reload(); } catch (err) { say(err.message, false); if (page) { go('#'); return; } }
     let out;
-    if (page === 'whatsapp') out = whatsappView();
+    if (!content) out = homeView();
+    else if (page === 'whatsapp') out = whatsappView();
     else if (page === 'proximo') out = arg === 'finalizar' ? finishView() : nextView();
     else if (page === 'realizados') out = arg ? drawEditView(arg) : drawsView();
     else if (page === 'testimonios') out = arg ? testimonialEditView(arg) : testimonialsView();

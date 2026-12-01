@@ -1,0 +1,359 @@
+---
+// "Elige tus números": la grilla 00–99 del sorteo abierto. Nace oculta; solo aparece si hay un sorteo abierto
+// (lo averigua scripts/numeros.ts consultando /api/numeros), así la landing no cambia mientras no haya uno.
+import { SITE } from '../data/site';
+
+const cells = Array.from({ length: 100 }, (_, i) => i);
+---
+
+<section
+  class="section numeros"
+  id="numeros"
+  aria-labelledby="numeros-title"
+  data-numeros
+  data-team={SITE.teamWhatsapp}
+  data-group={SITE.whatsappUrl}
+  hidden
+>
+  <div class="container">
+    <div class="head">
+      <span class="badge">Sorteo abierto</span>
+      <h2 id="numeros-title" class="h2">Elige tus números.</h2>
+      <p class="lead">Toca los que quieras. Se te guardan unos minutos mientras terminas y luego te escribimos por WhatsApp para el pago.</p>
+      <ul class="facts" aria-label="Datos del sorteo">
+        <li class="fact"><span>Sorteo</span><b data-n-date></b></li>
+        <li class="fact"><span>Cada número</span><b data-n-price></b></li>
+        <li class="fact" data-n-closes-wrap hidden><span>Cierra</span><b data-n-closes></b></li>
+      </ul>
+      <ul class="prizes" data-n-prizes aria-label="Premios"></ul>
+    </div>
+
+    <div class="layout">
+      <div class="board clay">
+        <ul class="legend" aria-hidden="true">
+          <li><i class="sw sw-free"></i>Disponible</li>
+          <li><i class="sw sw-mine"></i>Tu selección</li>
+          <li><i class="sw sw-wait"></i>En proceso</li>
+          <li><i class="sw sw-taken"></i>Ocupado</li>
+        </ul>
+        <div class="grid" role="group" aria-label="Números del 00 al 99" data-n-grid>
+          {cells.map((n) => (
+            <button
+              class="tile"
+              type="button"
+              data-n={n}
+              data-s="available"
+              aria-pressed="false"
+              aria-label={`Número ${String(n).padStart(2, '0')}`}
+              tabindex={n === 0 ? 0 : -1}
+              style={`--i:${n}`}
+            >{String(n).padStart(2, '0')}</button>
+          ))}
+        </div>
+      </div>
+
+      <aside class="summary clay" aria-label="Tu selección">
+        <h3>Tu selección</h3>
+        <p class="empty" data-n-empty>Toca los números que quieras. Puedes elegir hasta <b data-n-max>10</b> por reserva.</p>
+        <ul class="chips" data-n-chips aria-label="Números elegidos"></ul>
+        <div class="calc" data-n-calc hidden>
+          <div class="row"><span data-n-line></span></div>
+          <div class="row total"><span>Total</span><strong data-n-total>$0</strong></div>
+        </div>
+        <p class="timer" data-n-timer hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2.5 2M9 3h6" /></svg>
+          <span>Guardados para ti <b data-n-clock>05:00</b></span>
+        </p>
+        <button class="btn-gold go" type="button" data-n-continue disabled>
+          <span class="lbl">Continuar</span>
+        </button>
+        <p class="btn-micro">No pagas aquí. Te escribimos por WhatsApp con el paso a paso.</p>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Barra fija en pantallas pequeñas -->
+  <div class="bar glass-dark" data-n-bar aria-hidden="true">
+    <div class="bar-info">
+      <b data-n-bar-count>0 números</b>
+      <span data-n-bar-total>$0</span>
+    </div>
+    <button class="btn-gold bar-go" type="button" data-n-bar-btn tabindex="-1">Continuar</button>
+  </div>
+
+  <p class="toast" data-n-toast role="status" aria-live="polite"></p>
+
+  <dialog class="modal" data-n-modal aria-labelledby="n-modal-title">
+    <div class="panel">
+      <button class="x" type="button" data-n-close aria-label="Cerrar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+      </button>
+
+      <!-- Paso 1: tus datos -->
+      <form data-n-view="form" novalidate>
+        <h3 id="n-modal-title">Casi listo.</h3>
+        <p class="sum" data-n-sum></p>
+
+        <label class="field">
+          <span>Tu nombre</span>
+          <input name="name" type="text" required minlength="2" maxlength="80" autocomplete="name" placeholder="Como te conocemos" />
+        </label>
+        <label class="field">
+          <span>Tu celular o @usuario de WhatsApp</span>
+          <input name="contact" type="text" required maxlength="40" autocomplete="tel" inputmode="text" autocapitalize="none" spellcheck="false" placeholder="3001234567 o @tuusuario" />
+          <small data-n-hint>El número donde te escribimos por WhatsApp.</small>
+        </label>
+        <label class="consent">
+          <input name="consent" type="checkbox" />
+          <span>Autorizo a COLRIFAS a usar mi nombre y contacto para gestionar mi reserva y escribirme por WhatsApp. Acepto los <a href="/terminos-y-condiciones.html" target="_blank" rel="noopener">términos y condiciones</a>.</span>
+        </label>
+
+        <p class="err" data-n-error role="alert" hidden></p>
+        <button class="btn-gold submit" type="submit">
+          <i class="spin" aria-hidden="true"></i>
+          <span class="lbl">Reservar mis números</span>
+        </button>
+        <p class="btn-micro">Se guardan a tu nombre hasta que el equipo confirme tu pago.</p>
+      </form>
+
+      <!-- Paso 2: listo -->
+      <div data-n-view="done" hidden>
+        <span class="okmark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg></span>
+        <h3>¡Números separados!</h3>
+        <p class="sum">Tu código de reserva</p>
+        <p class="code" data-n-code></p>
+        <dl class="recap">
+          <div><dt>Números</dt><dd data-n-done-nums></dd></div>
+          <div><dt>Total</dt><dd data-n-done-total></dd></div>
+        </dl>
+        <p class="note" data-n-done-note></p>
+        <a class="btn-gold submit" data-n-wa href="#" target="_blank" rel="noopener noreferrer">
+          <svg aria-hidden="true"><use href="#i-wa"></use></svg>
+          <span class="lbl" data-n-wa-label>Enviar por WhatsApp</span>
+        </a>
+        <button class="ghost" type="button" data-n-copy>Copiar mi reserva</button>
+        <button class="ghost quiet" type="button" data-n-done-close>Cerrar</button>
+      </div>
+    </div>
+  </dialog>
+</section>
+
+<script>
+  import '../scripts/numeros';
+</script>
+
+<style>
+  .numeros {
+    --tile-bg: linear-gradient(145deg, #fffdf8 0%, #f4ecd7 100%);
+    --tile-shadow:
+      5px 6px 12px -5px rgba(150, 112, 30, 0.3), -3px -3px 8px rgba(255, 255, 255, 0.9),
+      inset 2px 2px 3px rgba(255, 255, 255, 0.9), inset -2px -3px 5px rgba(204, 164, 59, 0.14);
+    --tile-shadow-hover:
+      7px 10px 16px -6px rgba(150, 112, 30, 0.38), -3px -3px 8px rgba(255, 255, 255, 0.95),
+      inset 2px 2px 3px rgba(255, 255, 255, 0.9), inset -2px -3px 5px rgba(204, 164, 59, 0.18);
+    --taken-bg: repeating-linear-gradient(135deg, transparent 0 6px, rgba(22, 22, 26, 0.07) 6px 7px), rgba(22, 22, 26, 0.04);
+    --field-bg: rgba(255, 255, 255, 0.7);
+    scroll-margin-top: var(--header-h);
+  }
+  :global(:root[data-theme='dark']) .numeros {
+    --tile-bg: linear-gradient(145deg, #1f2025 0%, #15161a 100%);
+    --tile-shadow:
+      5px 6px 12px -5px rgba(0, 0, 0, 0.7), -3px -3px 8px rgba(255, 255, 255, 0.03),
+      inset 2px 2px 3px rgba(255, 255, 255, 0.05), inset -2px -3px 5px rgba(0, 0, 0, 0.4);
+    --tile-shadow-hover:
+      7px 10px 16px -6px rgba(0, 0, 0, 0.8), -3px -3px 8px rgba(229, 193, 88, 0.07),
+      inset 2px 2px 3px rgba(255, 255, 255, 0.06), inset -2px -3px 5px rgba(0, 0, 0, 0.4);
+    --taken-bg: repeating-linear-gradient(135deg, transparent 0 6px, rgba(255, 255, 255, 0.06) 6px 7px), rgba(255, 255, 255, 0.025);
+    --field-bg: rgba(255, 255, 255, 0.05);
+  }
+  .numeros[hidden] { display: none; }
+
+  /* Entrada: se alza una sola vez al aparecer */
+  .numeros.is-live .head > *, .numeros.is-live .board, .numeros.is-live .summary { animation: rise 0.8s var(--ease-out) both; }
+  .numeros.is-live .head > :nth-child(2) { animation-delay: 0.06s; }
+  .numeros.is-live .head > :nth-child(3) { animation-delay: 0.12s; }
+  .numeros.is-live .head > :nth-child(n + 4) { animation-delay: 0.18s; }
+  .numeros.is-live .board { animation-delay: 0.2s; }
+  .numeros.is-live .summary { animation-delay: 0.3s; }
+  .numeros.is-intro .tile { animation: pop 0.5s var(--ease-out) both; animation-delay: calc(0.3s + var(--i) * 7ms); }
+  @keyframes rise { from { opacity: 0; transform: translateY(26px); } }
+  @keyframes pop { from { opacity: 0; transform: scale(0.7); } }
+
+  /* ---------- Encabezado ---------- */
+  .head { display: grid; gap: 14px; justify-items: start; margin-bottom: clamp(28px, 4vw, 44px); max-width: 760px; }
+  .badge { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #16161a; background: var(--gold); padding: 4px 12px; border-radius: 99px; }
+  .facts, .prizes { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; }
+  .fact { display: inline-flex; align-items: baseline; gap: 8px; padding: 8px 16px; border-radius: 99px; font-size: 0.95rem; }
+  .fact { background: var(--glass-bg); border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow); -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3); }
+  .fact[hidden] { display: none; }
+  .fact span { color: var(--muted); }
+  .fact b { font-family: var(--font-display); font-size: 1.05rem; }
+  .prizes :global(li) { font-size: 0.82rem; color: var(--gold-text); background: rgba(229, 193, 88, 0.2); padding: 4px 12px; border-radius: 99px; }
+  .prizes :global(li) :global(strong) { font-family: var(--font-display); letter-spacing: 0.01em; margin-left: 4px; color: var(--ink); }
+
+  /* ---------- Distribución ---------- */
+  .layout { display: grid; gap: 22px; }
+  @media (min-width: 960px) { .layout { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; gap: 28px; } }
+
+  .board { padding: clamp(16px, 3vw, 28px); }
+  .legend { list-style: none; margin: 0 0 clamp(14px, 2vw, 20px); padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 0.82rem; color: var(--muted); }
+  .legend li { display: inline-flex; align-items: center; gap: 8px; }
+  .sw { width: 16px; height: 16px; border-radius: 6px; display: inline-block; }
+  .sw-free { background: var(--tile-bg); box-shadow: var(--tile-shadow); }
+  .sw-mine { background: linear-gradient(160deg, var(--gold-light), var(--gold) 50%, var(--gold-deep)); }
+  .sw-wait { box-shadow: inset 0 0 0 1.5px var(--gold-deep); }
+  .sw-taken { background: var(--taken-bg); box-shadow: inset 0 0 0 1px var(--line); }
+
+  /* ---------- Grilla ---------- */
+  .grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: clamp(8px, 1.6vw, 12px); }
+  @media (min-width: 560px) { .grid { grid-template-columns: repeat(10, minmax(0, 1fr)); gap: clamp(6px, 1vw, 10px); } }
+
+  .tile {
+    position: relative; aspect-ratio: 1; display: grid; place-items: center; padding: 0; border: 0; border-radius: clamp(12px, 1.6vw, 16px);
+    font-family: var(--font-display); font-weight: 700; font-size: clamp(1.02rem, 2.8vw, 1.4rem); font-variant-numeric: tabular-nums; line-height: 1;
+    color: var(--ink); background: var(--tile-bg); box-shadow: var(--tile-shadow); cursor: pointer; -webkit-tap-highlight-color: transparent;
+    transition: transform 0.2s var(--ease-out), box-shadow 0.25s var(--ease-out), color 0.2s ease, background 0.25s ease;
+  }
+  .tile:active { transform: scale(0.94); }
+  .tile[data-s='mine'] {
+    color: #16161a; transform: translateY(-2px) scale(1.05);
+    background: linear-gradient(160deg, var(--gold-light) 0%, var(--gold) 50%, var(--gold-deep) 100%);
+    box-shadow: 0 12px 20px -8px rgba(204, 164, 59, 0.85), inset 2px 2px 4px rgba(255, 246, 210, 0.75), inset -3px -4px 7px rgba(125, 95, 23, 0.35);
+  }
+  .tile[data-s='mine']:active { transform: translateY(0) scale(0.97); }
+  .tile[data-s='pending'] { background: transparent; box-shadow: inset 0 0 0 1.5px var(--gold-deep); color: var(--muted); cursor: not-allowed; }
+  .tile[data-s='pending']::after {
+    content: ''; position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--gold-deep); animation: blink 1.4s ease-in-out infinite;
+  }
+  .tile[data-s='taken'] { background: var(--taken-bg); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); opacity: 0.55; cursor: not-allowed; }
+  .tile[data-s='pending']:active, .tile[data-s='taken']:active { transform: none; }
+  @keyframes blink { 50% { opacity: 0.25; } }
+  @media (hover: hover) {
+    .tile[data-s='available']:hover { transform: translateY(-3px); box-shadow: var(--tile-shadow-hover); }
+    .tile[data-s='mine']:hover { filter: brightness(1.06); }
+  }
+
+  /* ---------- Resumen ---------- */
+  .summary { padding: 24px; display: grid; gap: 16px; align-content: start; }
+  @media (min-width: 960px) { .summary { position: sticky; top: calc(var(--header-h) + 24px); } }
+  .summary h3 { font-size: 1.3rem; font-weight: 600; }
+  .empty { color: var(--muted); font-size: 0.95rem; }
+  .empty b { color: var(--ink); }
+  .empty[hidden], .calc[hidden], .timer[hidden] { display: none; }
+  .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips:empty { display: none; }
+  .chips :global(button) {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 10px 0 14px; border-radius: 99px; border: 0; cursor: pointer;
+    font-family: var(--font-display); font-weight: 700; font-size: 1rem; color: #16161a;
+    background: linear-gradient(160deg, var(--gold-light), var(--gold) 55%, var(--gold-deep));
+    box-shadow: 0 8px 14px -8px rgba(204, 164, 59, 0.8), inset 2px 2px 4px rgba(255, 246, 210, 0.7), inset -2px -3px 5px rgba(125, 95, 23, 0.3);
+    animation: pop 0.3s var(--ease-out) both;
+  }
+  .chips :global(svg) { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2.4; stroke-linecap: round; opacity: 0.7; }
+  .calc { display: grid; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .calc .row { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 0.92rem; }
+  .calc .total { align-items: baseline; color: var(--ink); font-size: 1rem; }
+  .calc .total strong { font-family: var(--font-display); font-size: 2rem; letter-spacing: -0.02em; line-height: 1; }
+  .timer { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; color: var(--muted); }
+  .timer svg { width: 18px; height: 18px; stroke: var(--gold-text); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  .timer b { font-family: var(--font-display); font-variant-numeric: tabular-nums; color: var(--ink); }
+  .timer.low b { color: #b4412b; }
+  .go { width: 100%; }
+  .go:disabled, .submit:disabled { cursor: not-allowed; filter: grayscale(0.7) opacity(0.55); box-shadow: none; }
+  .summary .btn-micro { text-align: center; }
+
+  /* ---------- Barra fija (móvil) ---------- */
+  .bar {
+    position: fixed; z-index: 95; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 10px 10px 18px; border-radius: 22px; color: var(--on-dark);
+    transform: translateY(160%); opacity: 0; pointer-events: none; transition: transform 0.45s cubic-bezier(0.34, 1.3, 0.64, 1), opacity 0.3s var(--ease-out);
+  }
+  .bar.is-on { transform: none; opacity: 1; pointer-events: auto; }
+  .glass-dark { background: rgba(12, 13, 16, 0.82); border: 1px solid rgba(255, 255, 255, 0.1); -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.7); }
+  .bar-info { display: grid; line-height: 1.2; }
+  .bar-info b { font-family: var(--font-display); font-size: 1.25rem; color: var(--gold); letter-spacing: -0.01em; }
+  .bar-info span { font-size: 0.8rem; color: var(--on-dark-muted); }
+  .bar-go { min-height: 48px; padding: 12px 22px; border-radius: 15px; font-size: 1rem; }
+  @media (min-width: 960px) { .bar { display: none; } }
+  :global(html.has-numbers-bar .float-wa) { bottom: calc(env(safe-area-inset-bottom, 0px) + 94px); }
+
+  .toast {
+    position: fixed; z-index: 120; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 96px); translate: -50% 0; max-width: min(92vw, 440px);
+    padding: 12px 18px; border-radius: 16px; font-size: 0.92rem; line-height: 1.35; text-align: center; color: var(--on-dark);
+    background: rgba(12, 13, 16, 0.92); border: 1px solid rgba(229, 193, 88, 0.45); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.7);
+    opacity: 0; transform: translateY(12px); pointer-events: none; transition: opacity 0.3s var(--ease-out), transform 0.3s var(--ease-out);
+  }
+  .toast.is-on { opacity: 1; transform: none; }
+  @media (min-width: 960px) { .toast { bottom: 32px; } }
+
+  /* ---------- Ventana de reserva ---------- */
+  .modal { border: 0; padding: 0; background: transparent; width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); color: var(--ink); overflow: visible; }
+  .modal::backdrop { background: radial-gradient(120% 90% at 50% 40%, rgba(40, 32, 12, 0.7), rgba(6, 6, 8, 0.85)); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+  .modal[open] { animation: rise 0.4s var(--ease-out) both; }
+  .modal[open]::backdrop { animation: fade 0.3s ease both; }
+  @keyframes fade { from { opacity: 0; } }
+  .panel {
+    position: relative; display: grid; gap: 16px; max-height: calc(100dvh - 24px); overflow-y: auto; padding: 28px 24px 24px; border-radius: var(--radius-lg);
+    background: var(--clay-bg); box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(229, 193, 88, 0.4);
+  }
+  .panel [data-n-view] { display: grid; gap: 16px; }
+  .panel [hidden] { display: none; }
+  .panel h3 { font-size: 1.7rem; font-weight: 600; letter-spacing: -0.02em; padding-right: 36px; }
+  .x {
+    position: absolute; top: 14px; right: 14px; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+    background: var(--glass-bg); border: 1px solid var(--line); color: var(--ink); transition: background 0.2s, color 0.2s;
+  }
+  .x svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; }
+  @media (hover: hover) { .x:hover { background: var(--gold); color: #16161a; } }
+  .sum { color: var(--muted); font-size: 0.95rem; margin-top: -8px; }
+  .sum b { color: var(--ink); }
+
+  .field { display: grid; gap: 6px; }
+  .field span { font-weight: 600; font-size: 0.9rem; }
+  .field small { color: var(--muted); font-size: 0.82rem; line-height: 1.35; }
+  .field small.bad { color: #b4412b; }
+  .field input {
+    width: 100%; min-height: 54px; padding: 14px 16px; border-radius: 16px; border: 1.5px solid var(--line); background: var(--field-bg);
+    color: var(--ink); font: inherit; font-size: 1rem; transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  .field input::placeholder { color: var(--muted); opacity: 0.7; }
+  .field input:focus { outline: none; border-color: var(--gold-deep); box-shadow: 0 0 0 4px rgba(229, 193, 88, 0.28); }
+  .field input[aria-invalid='true'] { border-color: #b4412b; }
+  .consent { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; font-size: 0.84rem; line-height: 1.45; color: var(--muted); cursor: pointer; }
+  .consent input { width: 22px; height: 22px; margin: 0; accent-color: var(--gold-deep); cursor: pointer; }
+  .consent a { color: var(--gold-text); font-weight: 600; }
+  .err { padding: 10px 14px; border-radius: 14px; font-size: 0.9rem; color: #8f2a18; background: rgba(180, 65, 43, 0.12); border: 1px solid rgba(180, 65, 43, 0.35); }
+  :global(:root[data-theme='dark']) .err { color: #ffb4a3; }
+  .submit { width: 100%; }
+  .panel .btn-micro { text-align: center; margin-top: -4px; }
+
+  .okmark {
+    width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center;
+    background: radial-gradient(circle at 32% 26%, #fff6d2 0%, #ebc860 32%, #b88a22 78%); box-shadow: 0 14px 24px -10px rgba(204, 164, 59, 0.85), inset -4px -5px 10px rgba(0, 0, 0, 0.18);
+  }
+  .okmark svg { width: 32px; height: 32px; stroke: #16161a; fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+  .code {
+    justify-self: start; font-family: var(--font-display); font-weight: 700; font-size: 2.2rem; letter-spacing: 0.16em; line-height: 1; margin-top: -8px;
+    padding: 12px 18px 12px 22px; border-radius: 18px; color: var(--gold-text); background: rgba(229, 193, 88, 0.2); border: 1.5px dashed var(--gold-deep);
+  }
+  .recap { margin: 0; display: grid; gap: 8px; padding-block: 14px; border-block: 1px solid var(--line); }
+  .recap div { display: flex; justify-content: space-between; gap: 16px; }
+  .recap dt { color: var(--muted); }
+  .recap dd { margin: 0; font-family: var(--font-display); font-weight: 700; text-align: right; }
+  .note { color: var(--muted); font-size: 0.9rem; line-height: 1.45; }
+  .ghost {
+    min-height: 48px; padding: 10px 18px; border-radius: 16px; cursor: pointer; font-weight: 600; color: var(--ink);
+    background: transparent; border: 1.5px solid var(--line); transition: border-color 0.2s, background 0.2s;
+  }
+  .ghost.quiet { border-color: transparent; color: var(--muted); min-height: 40px; }
+  @media (hover: hover) { .ghost:hover { border-color: var(--gold-deep); background: rgba(229, 193, 88, 0.12); } }
+
+  /* En pantallas pequeñas la ventana sube desde abajo, como una hoja */
+  @media (max-width: 640px) {
+    .modal { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 94dvh; }
+    .panel { border-radius: 28px 28px 0 0; max-height: 94dvh; padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+    .modal[open] { animation: sheet 0.45s var(--ease-out) both; }
+    @keyframes sheet { from { transform: translateY(100%); } }
+  }
+  :global(html.numeros-modal) { overflow: hidden; }
+</style>

@@ -1,0 +1,709 @@
+// Módulo "Números y reservas" del panel /admin. Lo carga admin.astro y lo usa public/admin.js (ver AdminModules).
+// Muestra el tablero 00–99, las reservas y el historial, y le da al equipo las acciones: asignar, pagar, abonar,
+// extender, liberar, corregir datos del cliente y escribirle por WhatsApp. Las reglas viven en la base de datos.
+import { cobroMessage, contactError, display, ganadorMessage, isUsername, handleOf, matchesSearch, normalize, pagoMessage, whatsAppLink } from '../lib/contact';
+
+type Status = 'available' | 'held' | 'reserved' | 'paid';
+interface Num { number: number; status: Status; reservation_id: string | null; paid_amount: number; expires_at: string | null }
+interface Res { id: string; code: string; customer_name: string; contact: string; contact_key: string; country_code: string; source: 'web' | 'admin'; created_at: string }
+interface Draw {
+  id: string; name: string; draw_date: string; price_per_number: number; status: 'draft' | 'open' | 'closed' | 'finished';
+  closes_at?: string | null; finished_at?: string | null; winning_number?: string | null;
+  final_board?: Record<string, { status: Status; paid: number; res: string | null; code: string | null; name: string | null; contact: string | null; country: string | null; key: string | null }> | null;
+  prize_last2: string | null; prize_first2: string | null; prize_middle2: string | null;
+  hold_minutes: number; reservation_hours: number; max_numbers_per_reservation: number; max_unpaid_per_contact: number;
+}
+interface Audit { id: number; at: string; actor: string; action: string; numbers: number[] | null; reservation_id: string | null; detail: any }
+interface Winner { draw_id: string; prize_key: 'last2' | 'first2' | 'middle2'; number: number; prize: string; reservation_id: string | null; customer_name: string | null; contact: string | null; country_code: string | null; contact_key: string | null; holder_status: 'paid' | 'reserved' | 'free' }
+interface Summary { draw_id: string; collected: number; customers: number; numbers_paid: number; numbers_reserved: number }
+interface Data { now: string; migrated: boolean; draws: Draw[]; draw: Draw | null; numbers: Num[]; reservations: Res[]; audit: Audit[]; winners: Winner[]; summary: Summary[] }
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Kit = any;
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const peso = (n: number) => '$' + Math.round(n).toLocaleString('es-CO');
+const list = (nums: number[]) => [...nums].sort((a, b) => a - b).map(pad).join(', ');
+const when = (iso: string) => new Intl.DateTimeFormat('es-CO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' }).format(new Date(iso));
+const STATUS_LABEL = { draft: 'Borrador · no se ve en la web', open: 'Venta abierta', closed: 'Venta cerrada', finished: 'Finalizado' } as const;
+const PRIZE_ORDER = ['last2', 'first2', 'middle2'] as const;
+const PRIZE_NAME = { last2: 'Dos últimas cifras', first2: 'Dos primeras cifras', middle2: 'Dos del medio' } as const;
+/** Las dos cifras ganadoras de cada premio, según las 4 de la lotería. */
+const pairFor = (lottery: string, k: (typeof PRIZE_ORDER)[number]) => Number({ last2: lottery.slice(2), first2: lottery.slice(0, 2), middle2: lottery.slice(1, 3) }[k]);
+const money = (v: string) => (/^\d+$/.test(v) ? '$' + Number(v).toLocaleString('es-CO') : v);
+/** Para publicar: el celular lo enmascara el servidor; el @usuario se enmascara aquí. */
+const publicWinner = (contact: string | null) => (!contact ? '' : isUsername(contact) ? `@${handleOf(contact).slice(0, 2)}•••` : contact);
+const ACTION_LABEL: Record<string, string> = {
+  reservar: 'Reserva desde la web', asignar: 'Asignó números', pagar: 'Marcó pagado', abono: 'Registró un abono',
+  finalizar: 'Finalizó el sorteo', corregir_resultado: 'Corrigió el resultado de la lotería',
+  liberar: 'Liberó números', extender: 'Cambió el vencimiento', reserva_expirada: 'Reserva vencida (se liberó sola)', editar_cliente: 'Corrigió datos del cliente',
+};
+
+declare global { interface Window { AdminModules?: Record<string, (kit: Kit) => unknown> } }
+window.AdminModules = { ...(window.AdminModules ?? {}), numeros: (kit: Kit) => createModule(kit) };
+
+let singleton: ReturnType<typeof build> | null = null;
+function createModule(kit: Kit) { return (singleton ??= build(kit)); }
+
+function build(kit: Kit) {
+  const { h, api, say, go } = kit;
+
+  let data: Data | null = null;
+  let offset = 0; // hora del servidor − hora de este equipo
+  let drawId = '';
+  try { drawId = sessionStorage.getItem('adm_draw') ?? ''; } catch { /* sin almacenamiento */ }
+  let tab: 'tablero' | 'reservas' | 'sorteos' | 'historial' = 'tablero';
+  let filter: 'pendientes' | 'pagadas' | 'liberadas' | 'todas' = 'pendientes';
+  let search = '';
+  let selectMode = false;
+  const picked = new Set<number>();
+  let seen: Set<string> | null = null;
+  let content: HTMLElement | null = null;
+  let pollTimer = 0;
+
+  const nowMs = () => Date.now() + offset;
+
+  /* ---------- Datos ---------- */
+  async function load() {
+    const d: Data = await api('/api/admin/numeros' + (drawId ? `?draw=${drawId}` : ''));
+    offset = Date.parse(d.now) - Date.now();
+    data = d;
+    drawId = d.draw?.id ?? '';
+    try { sessionStorage.setItem('adm_draw', drawId); } catch { /* sin almacenamiento */ }
+    // Avisar de reservas nuevas llegadas desde la web mientras el panel está abierto
+    const codes = new Set(d.reservations.map((r) => r.code));
+    if (seen) {
+      const fresh = d.reservations.filter((r) => !seen!.has(r.code) && r.source === 'web');
+      if (fresh.length) say(fresh.length === 1 ? `Nueva reserva ${fresh[0].code} de ${fresh[0].customer_name}.` : `${fresh.length} reservas nuevas desde la web.`);
+    }
+    seen = codes;
+  }
+  const act = (action: string, extra: Record<string, unknown> = {}) => api('/api/admin/numeros', { action, draw: data!.draw!.id, ...extra });
+  const refresh = async () => { await load(); paint(); };
+
+  /* ---------- Derivados ---------- */
+  const price = () => data!.draw!.price_per_number;
+  const byNum = (n: number) => data!.numbers.find((x) => x.number === n)!;
+  const resOf = (id: string | null) => (id ? data!.reservations.find((r) => r.id === id) : undefined);
+  const numsOfRes = (id: string) => data!.numbers.filter((n) => n.reservation_id === id);
+  const balanceOf = (nums: Num[]) => nums.reduce((s, n) => s + Math.max(0, price() - n.paid_amount), 0);
+  const paidOf = (nums: Num[]) => nums.reduce((s, n) => s + n.paid_amount, 0);
+
+  function expiry(n: Num): string {
+    if (n.status === 'paid') return '';
+    if (!n.expires_at) return n.status === 'reserved' ? 'sin vencimiento' : '';
+    const hrs = Math.ceil((Date.parse(n.expires_at) - nowMs()) / 3_600_000);
+    return hrs < 1 ? 'vence en menos de 1 h' : hrs < 48 ? `vence en ${hrs} h` : `vence en ${Math.round(hrs / 24)} días`;
+  }
+
+  /* ---------- Piezas ---------- */
+  const badge = (text: string, cls: string) => h('span', { class: `adm-badge ${cls}` }, text);
+  const btn = (label: string, onclick: () => void, cls = '') => h('button', { type: 'button', class: cls, onclick }, label);
+  const link = (label: string, href: string, cls = '') => h('a', { class: `adm-link ${cls}`, href, target: '_blank', rel: 'noopener noreferrer' }, label);
+
+  /** Ejecuta una acción, refresca los datos y muestra el resultado; los errores se avisan sin romper la pantalla. */
+  async function run(fn: () => Promise<unknown>, ok: string, after?: () => void) {
+    try { await fn(); await refresh(); say(ok); after?.(); } catch (e) { say((e as Error).message, false); }
+  }
+
+  /* ---------- Diálogos ---------- */
+  function dialog(build: (close: () => void, render: () => void) => Node[], wide = false) {
+    const dlg = h('dialog', { class: `adm-dlg${wide ? ' wide' : ''}` }) as HTMLDialogElement;
+    const render = () => dlg.replaceChildren(
+      h('button', { class: 'adm-x', type: 'button', 'aria-label': 'Cerrar', onclick: () => dlg.close() }, '×'),
+      ...build(() => dlg.close(), render).filter(Boolean), // un hueco (null) no debe pintarse como la palabra "null"
+    );
+    dlg.addEventListener('close', () => { dlg.remove(); void load().then(paint).catch(() => {}); });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    document.body.append(dlg);
+    render();
+    dlg.showModal();
+    return { dlg, render };
+  }
+
+  /** Formulario para asignar números libres a un cliente. */
+  function assignDialog(numbers: number[]) {
+    dialog((close) => {
+      const name = h('input', { maxLength: 80, placeholder: 'Nombre del cliente', autocomplete: 'off' });
+      const contact = h('input', { maxLength: 40, placeholder: '3001234567 o @usuario', autocapitalize: 'none', spellcheck: false, autocomplete: 'off' });
+      const paid = h('input', { type: 'checkbox' });
+      const err = h('p', { class: 'adm-err', hidden: true });
+      const total = numbers.length * price();
+      const submit = h('button', { class: 'primary', type: 'button' }, 'Asignar');
+      submit.addEventListener('click', async () => {
+        err.hidden = true;
+        const c = normalize(contact.value);
+        const bad = contactError(c);
+        if (!name.value.trim()) { err.textContent = 'Escribe el nombre del cliente.'; err.hidden = false; return; }
+        if (bad) { err.textContent = bad; err.hidden = false; return; }
+        submit.disabled = true;
+        try {
+          await act('assign', { numbers, name: name.value.trim(), contact: c, paid: paid.checked });
+          picked.clear(); selectMode = false;
+          close();
+          say(`Asignados: ${list(numbers)}.`);
+        } catch (e) { err.textContent = (e as Error).message; err.hidden = false; submit.disabled = false; }
+      });
+      return [
+        h('h2', {}, 'Asignar a un cliente'),
+        h('p', { class: 'hint' }, `Números ${list(numbers)} · ${peso(total)}. Úsalo para ventas que se cerraron por fuera de la web.`),
+        h('label', {}, 'Nombre', name),
+        h('label', {}, 'Celular o @usuario de WhatsApp', contact),
+        h('label', { class: 'adm-check' }, paid, h('span', {}, 'Ya pagó el total')),
+        err,
+        h('div', { class: 'actions' }, submit, btn('Cancelar', close)),
+      ];
+    });
+  }
+
+  /** Detalle de un número retenido por un visitante que aún está eligiendo. */
+  function heldDialog(n: Num) {
+    dialog((close) => [
+      h('h2', {}, `Número ${pad(n.number)}`),
+      h('p', { class: 'hint' }, `Un visitante lo está eligiendo en la web${n.expires_at ? ` (se libera solo ${expiry({ ...n, status: 'reserved' }).replace('vence ', '')})` : ''}. Si ya no hace falta, puedes liberarlo ahora.`),
+      h('div', { class: 'actions' },
+        btn('Liberar ahora', () => void run(() => act('release', { numbers: [n.number] }), `El ${pad(n.number)} quedó libre.`, close), 'primary'),
+        btn('Cerrar', close)),
+    ]);
+  }
+
+  /** Todo lo que se puede hacer con una reserva. Las acciones aplican a los números que estén marcados. */
+  function reservationDialog(resId: string, focus?: number) {
+    const checked = new Set<number>();
+    let started = false, editing = false;
+    dialog((close, render) => {
+      const res = resOf(resId);
+      const mine = res ? numsOfRes(resId) : [];
+      if (!res || !mine.length) {
+        return [h('h2', {}, 'Reserva sin números'), h('p', { class: 'hint' }, 'Todos los números de esta reserva ya se liberaron.'), h('div', { class: 'actions' }, btn('Cerrar', close))];
+      }
+      if (!started) { mine.forEach((n) => checked.add(n.number)); started = true; }
+      for (const n of [...checked]) if (!mine.some((m) => m.number === n)) checked.delete(n);
+      const sel = mine.filter((n) => checked.has(n.number));
+      const unpaid = sel.filter((n) => n.status !== 'paid');
+      const draw = data!.draw!;
+      const doRun = (fn: () => Promise<unknown>, ok: string) => run(fn, ok, render);
+      const nums = () => [...checked];
+
+      const rows = mine.map((n) => {
+        const cb = h('input', { type: 'checkbox', checked: checked.has(n.number) });
+        cb.addEventListener('change', () => { cb.checked ? checked.add(n.number) : checked.delete(n.number); render(); });
+        const state = n.status === 'paid' ? 'Pagado' : n.paid_amount > 0 ? `Abonó ${peso(n.paid_amount)} de ${peso(price())}` : 'Por pagar';
+        return h('label', { class: `adm-num ${n.status}${n.number === focus ? ' focus' : ''}` }, cb, h('b', {}, pad(n.number)), h('span', {}, state), h('small', {}, expiry(n)));
+      });
+
+      const forms = editing ? editForm(res, () => { editing = false; render(); }) : null;
+
+      const msgBtns = [];
+      if (unpaid.length) {
+        msgBtns.push(link('Cobrar por WhatsApp', whatsAppLink(res.contact, res.country_code, cobroMessage({ drawName: draw.name, numbers: unpaid.map((n) => n.number), total: balanceOf(unpaid), abonos: paidOf(unpaid) })), 'wa'));
+      }
+      if (sel.length && !unpaid.length) {
+        msgBtns.push(link('Avisar pago por WhatsApp', whatsAppLink(res.contact, res.country_code, pagoMessage({ drawName: draw.name, numbers: sel.map((n) => n.number) })), 'wa'));
+      }
+
+      return [
+        h('div', { class: 'adm-head' }, h('h2', {}, res.customer_name), h('span', { class: 'adm-code' }, res.code)),
+        h('p', { class: 'hint' }, `${display(res.contact, res.country_code)} · ${res.source === 'web' ? 'Reservó en la web' : 'Asignada por el equipo'} · ${when(res.created_at)}`),
+        h('div', { class: 'adm-nums' }, rows),
+        h('div', { class: 'adm-sum' },
+          h('span', {}, `${sel.length} de ${mine.length} marcados`),
+          h('span', {}, `Total ${peso(sel.length * price())}`),
+          h('span', {}, `Pagado ${peso(paidOf(sel))}`),
+          h('b', {}, `Saldo ${peso(balanceOf(sel))}`)),
+        forms,
+        h('div', { class: 'actions wrap' },
+          ...msgBtns,
+          unpaid.length ? btn('Marcar pagado', () => {
+            if (!confirm(`¿Confirmas el pago de ${list(unpaid.map((n) => n.number))} por ${peso(balanceOf(unpaid))}?`)) return;
+            void doRun(() => act('mark_paid', { numbers: unpaid.map((n) => n.number) }), 'Pago confirmado.');
+          }, 'primary') : null,
+          unpaid.length ? btn('Registrar abono', () => abonoPrompt(unpaid, doRun)) : null,
+          unpaid.length ? btn('Cambiar vencimiento', () => extendPrompt(unpaid.map((n) => n.number), doRun)) : null,
+          sel.length ? btn('Liberar', () => releaseFlow(nums(), sel, doRun, close), 'danger') : null,
+          btn('Corregir datos del cliente', () => { editing = !editing; render(); })),
+      ];
+    }, true);
+  }
+
+  function editForm(res: Res, done: () => void) {
+    const name = h('input', { value: res.customer_name, maxLength: 80 });
+    const contact = h('input', { value: res.contact, maxLength: 40, autocapitalize: 'none', spellcheck: false });
+    const err = h('p', { class: 'adm-err', hidden: true });
+    const save = h('button', { class: 'primary small', type: 'button' }, 'Guardar datos');
+    save.addEventListener('click', async () => {
+      const c = normalize(contact.value), bad = contactError(c);
+      if (bad) { err.textContent = bad; err.hidden = false; return; }
+      save.disabled = true;
+      try { await api('/api/admin/numeros', { action: 'edit_customer', draw: data!.draw!.id, reservation: res.id, name: name.value.trim(), contact: c }); await refresh(); say('Datos corregidos.'); done(); }
+      catch (e) { err.textContent = (e as Error).message; err.hidden = false; save.disabled = false; }
+    });
+    return h('div', { class: 'adm-inline' }, h('label', {}, 'Nombre', name), h('label', {}, 'Celular o @usuario', contact), err,
+      h('div', { class: 'actions' }, save, btn('Cancelar', done)));
+  }
+
+  /** El abono se reparte entre los números marcados, de menor a mayor, hasta agotarlo. */
+  function abonoPrompt(unpaid: Num[], doRun: (fn: () => Promise<unknown>, ok: string) => Promise<void>) {
+    const owed = balanceOf(unpaid);
+    const raw = prompt(`¿Cuánto abonó el cliente? (debe ${peso(owed)})`, '');
+    if (raw === null) return;
+    const amount = Math.round(Number(raw.replace(/[^\d]/g, '')));
+    if (!amount || amount < 1) { say('Escribe un valor mayor a cero.', false); return; }
+    if (amount > owed) { say(`El abono (${peso(amount)}) supera lo que debe (${peso(owed)}).`, false); return; }
+    void doRun(async () => {
+      let left = amount;
+      for (const n of [...unpaid].sort((a, b) => a.number - b.number)) {
+        if (left <= 0) break;
+        const pay = Math.min(left, price() - n.paid_amount);
+        if (pay > 0) { await act('add_payment', { number: n.number, amount: pay }); left -= pay; }
+      }
+    }, `Abono de ${peso(amount)} registrado.`);
+  }
+
+  function extendPrompt(numbers: number[], doRun: (fn: () => Promise<unknown>, ok: string) => Promise<void>) {
+    const raw = prompt('¿En cuántas horas vence desde ahora? (escribe 0 para que no venza nunca)', String(data!.draw!.reservation_hours));
+    if (raw === null) return;
+    const hours = Number(raw);
+    if (!Number.isInteger(hours) || hours < 0 || hours > 720) { say('Escribe un número de horas entre 0 y 720.', false); return; }
+    void doRun(() => act('extend', { numbers, hours }), hours === 0 ? 'Ya no vencen: solo los libera el equipo.' : `Ahora vencen en ${hours} h.`);
+  }
+
+  async function releaseFlow(numbers: number[], sel: Num[], doRun: (fn: () => Promise<unknown>, ok: string) => Promise<void>, close: () => void) {
+    if (!confirm(`¿Liberar ${list(numbers)}? Quedarán disponibles para otras personas.`)) return;
+    try {
+      await act('release', { numbers });
+    } catch (e) {
+      if ((e as Error & { code?: string }).code !== 'has_payments') { say((e as Error).message, false); return; }
+      if (!confirm(`Estos números ya tienen ${peso(paidOf(sel))} pagados. Si los liberas, ese dinero deja de estar asociado a ellos (queda en el historial). ¿Seguro que quieres liberarlos?`)) return;
+      await doRun(() => act('release', { numbers, force: true }), 'Números liberados.');
+      close();
+      return;
+    }
+    await refresh();
+    say('Números liberados.');
+    close();
+  }
+
+  /* ---------- Vista: tablero ---------- */
+  function tile(n: Num) {
+    const res = resOf(n.reservation_id);
+    const partial = n.status === 'reserved' && n.paid_amount > 0;
+    const label = n.status === 'held' ? 'eligiendo' : res ? res.customer_name.split(' ')[0].slice(0, 10) : '';
+    const cls = `nt ${n.status}${partial ? ' partial' : ''}${picked.has(n.number) ? ' picked' : ''}`;
+    const t = h('button', {
+      type: 'button', class: cls, style: partial ? `--p:${Math.round((n.paid_amount / price()) * 100)}%` : null,
+      'aria-label': `Número ${pad(n.number)}, ${label || 'libre'}`,
+      onclick: () => onTile(n),
+    }, h('b', {}, pad(n.number)), h('small', {}, label));
+    return t;
+  }
+  function onTile(n: Num) {
+    if (selectMode) {
+      if (n.status !== 'available') { say('En este modo solo se eligen números libres.', false); return; }
+      picked.has(n.number) ? picked.delete(n.number) : picked.add(n.number);
+      paint();
+      return;
+    }
+    if (n.status === 'available') assignDialog([n.number]);
+    else if (n.status === 'held') heldDialog(n);
+    else if (n.reservation_id) reservationDialog(n.reservation_id, n.number);
+  }
+
+  type Snap = NonNullable<Draw['final_board']>[string];
+  const holderOf = (v: Snap | undefined) => ({ status: (v?.status === 'paid' ? 'paid' : v?.status === 'reserved' ? 'reserved' : 'free') as 'paid' | 'reserved' | 'free', name: v?.name ?? null, contact: v?.contact ?? null });
+
+  function snapshotTile(n: number, v: Snap) {
+    const d = data!.draw!;
+    const status = v.status === 'held' ? 'available' : v.status;
+    const partial = status === 'reserved' && v.paid > 0;
+    const win = data!.winners.find((w) => w.draw_id === d.id && w.number === n);
+    const label = v.name ? v.name.split(' ')[0].slice(0, 10) : '';
+    return h('button', {
+      type: 'button', class: `nt ${status}${partial ? ' partial' : ''}${win ? ' win' : ''}`, style: partial ? `--p:${Math.round((v.paid / price()) * 100)}%` : null,
+      'aria-label': `Número ${pad(n)}, ${label || 'libre'}${win ? ', ganador' : ''}`, onclick: () => snapshotDialog(n),
+    }, h('b', {}, pad(n)), h('small', {}, win ? '★ ' + label : label));
+  }
+
+  function boardTab() {
+    const d = data!.draw!;
+    const finished = d.status === 'finished' && d.final_board;
+    const legend = h('ul', { class: 'adm-legend', 'aria-hidden': 'true' },
+      ...[['available', 'Libre'], ['held', 'Eligiendo (web)'], ['reserved', 'Reservado'], ['partial', 'Con abono'], ['paid', 'Pagado'], ...(finished ? [['win', 'Ganador']] : [])].map(([c, l]) => h('li', {}, h('i', { class: `nt-sw ${c}` }), l)));
+    if (finished) {
+      const board = d.final_board!;
+      return [
+        legend,
+        h('p', { class: 'hint' }, `Así quedó el tablero al finalizar el sorteo (${when(d.finished_at!)}). Toca un número para ver quién lo tenía.`),
+        h('div', { class: 'adm-board', role: 'group', 'aria-label': 'Tablero final del sorteo' }, Array.from({ length: 100 }, (_, n) => snapshotTile(n, board[String(n)] ?? { status: 'available', paid: 0, res: null, code: null, name: null, contact: null, country: null, key: null }))),
+      ];
+    }
+    const bar = selectMode
+      ? h('div', { class: 'adm-pick' },
+          h('b', {}, picked.size ? `${picked.size} elegidos: ${list([...picked])}` : 'Toca los números libres que quieres asignar'),
+          h('div', { class: 'actions' },
+            btn(`Asignar${picked.size ? ` (${picked.size})` : ''}`, () => picked.size && assignDialog([...picked]), 'primary small'),
+            btn('Cancelar', () => { selectMode = false; picked.clear(); paint(); }, 'small')))
+      : h('div', { class: 'adm-pick quiet' }, btn('Asignar varios números a un cliente', () => { selectMode = true; paint(); }, 'small'));
+    return [
+      legend,
+      bar,
+      h('div', { class: 'adm-board', role: 'group', 'aria-label': 'Números del sorteo' }, data!.numbers.map(tile)),
+    ];
+  }
+
+  /* ---------- Vista: reservas ---------- */
+  function reservationCard(r: Res) {
+    const mine = numsOfRes(r.id);
+    const unpaid = mine.filter((n) => n.status !== 'paid');
+    const released = !mine.length;
+    const state = released ? badge('Liberada', 'off') : unpaid.length ? badge('Por cobrar', 'warn') : badge('Pagada', 'ok');
+    const soonest = unpaid.map(expiry).find(Boolean) ?? '';
+    return h('article', { class: `adm-res${released ? ' released' : ''}` },
+      h('div', { class: 'adm-res-top' },
+        h('span', { class: 'adm-code' }, r.code),
+        h('div', { class: 'adm-who' }, h('b', {}, r.customer_name), h('span', {}, display(r.contact, r.country_code))),
+        state),
+      released
+        ? h('p', { class: 'hint' }, 'Sus números se liberaron (vencieron o los liberó el equipo).')
+        : h('div', { class: 'adm-chips' }, mine.map((n) => h('span', { class: `adm-chip ${n.status}` }, pad(n.number)))),
+      released ? null : h('p', { class: 'adm-money' },
+        h('span', {}, `Total ${peso(mine.length * price())}`), h('span', {}, `Pagado ${peso(paidOf(mine))}`),
+        unpaid.length ? h('b', {}, `Debe ${peso(balanceOf(mine))}`) : null, soonest ? h('small', {}, soonest) : null),
+      h('div', { class: 'actions' },
+        !released && unpaid.length ? link('Cobrar por WhatsApp', whatsAppLink(r.contact, r.country_code, cobroMessage({ drawName: data!.draw!.name, numbers: unpaid.map((n) => n.number), total: balanceOf(unpaid), abonos: paidOf(unpaid) })), 'wa small') : null,
+        !released && unpaid.length ? btn('Marcar pagado', () => {
+          if (!confirm(`¿Confirmas el pago de ${r.customer_name} (${list(unpaid.map((n) => n.number))}) por ${peso(balanceOf(unpaid))}?`)) return;
+          void run(() => act('mark_paid', { numbers: unpaid.map((n) => n.number) }), 'Pago confirmado.');
+        }, 'primary small') : null,
+        btn(released ? 'Ver' : 'Abrir', () => reservationDialog(r.id), 'small')));
+  }
+
+  function reservationsTab() {
+    const box = h('div', { class: 'adm-list' });
+    const fill = () => {
+      const q = search.trim().toLowerCase();
+      const rows = data!.reservations.filter((r) => {
+        const mine = numsOfRes(r.id);
+        const unpaid = mine.some((n) => n.status !== 'paid');
+        if (filter === 'pendientes' && !(mine.length && unpaid)) return false;
+        if (filter === 'pagadas' && !(mine.length && !unpaid)) return false;
+        if (filter === 'liberadas' && mine.length) return false;
+        if (!q) return true;
+        return r.code.toLowerCase().includes(q) || r.customer_name.toLowerCase().includes(q) || matchesSearch(r.contact, search) || mine.some((n) => pad(n.number) === q);
+      });
+      box.replaceChildren(...(rows.length ? rows.map(reservationCard) : [h('p', { class: 'hint' }, 'No hay reservas con ese filtro.')]));
+    };
+    const s = h('input', { type: 'search', placeholder: 'Buscar por nombre, celular, @usuario, código o número', value: search });
+    s.addEventListener('input', () => { search = s.value; fill(); });
+    const f = h('select', { 'aria-label': 'Filtrar reservas' },
+      ...(['pendientes', 'pagadas', 'liberadas', 'todas'] as const).map((v) => h('option', { value: v, selected: v === filter }, { pendientes: 'Por cobrar', pagadas: 'Pagadas', liberadas: 'Liberadas', todas: 'Todas' }[v])));
+    f.addEventListener('change', () => { filter = f.value as typeof filter; fill(); });
+    fill();
+    return [h('div', { class: 'adm-filters' }, s, f), box];
+  }
+
+  /* ---------- Vista: historial ---------- */
+  function historyTab() {
+    if (!data!.audit.length) return [h('p', { class: 'hint' }, 'Todavía no hay movimientos.')];
+    return [h('div', { class: 'adm-list' }, data!.audit.map((a) => {
+      const code = resOf(a.reservation_id)?.code;
+      const extra = a.action === 'abono' ? ` · ${peso(a.detail?.amount ?? 0)}` : a.action === 'liberar' && a.detail?.paid_amount_lost ? ` · se perdió el registro de ${peso(a.detail.paid_amount_lost)} pagados` : '';
+      return h('div', { class: 'adm-log' },
+        h('small', {}, when(a.at)),
+        h('div', {}, h('b', {}, ACTION_LABEL[a.action] ?? a.action), a.numbers?.length ? ` · ${list(a.numbers)}` : '', code ? h('span', { class: 'adm-code tiny' }, code) : null, extra),
+        h('small', {}, a.actor === 'web' ? 'cliente' : a.actor));
+    }))];
+  }
+
+  /* ---------- Finalizar el sorteo y ganadores ---------- */
+  const holderLive = (n: number) => {
+    const row = byNum(n), res = resOf(row.reservation_id);
+    return { status: (row.status === 'paid' ? 'paid' : row.status === 'reserved' ? 'reserved' : 'free') as 'paid' | 'reserved' | 'free', name: res?.customer_name ?? null, contact: res?.contact ?? null };
+  };
+  const holderBadge = (st: 'paid' | 'reserved' | 'free') =>
+    st === 'paid' ? badge('Pagado', 'ok') : st === 'reserved' ? badge('Reservado sin pagar', 'warn') : badge('Nadie lo tenía', 'off');
+
+  /** Pide el resultado de la lotería, muestra quién ganaría y, al confirmar, finaliza el sorteo. */
+  function finishDialog(correcting: boolean) {
+    const d = data!.draw!;
+    dialog((close) => {
+      const input = h('input', { inputMode: 'numeric', maxLength: 4, placeholder: 'Ej: 4719', value: correcting ? d.winning_number ?? '' : '', autocomplete: 'off', class: 'adm-lottery' });
+      const unpaidN = data!.numbers.filter((n) => n.status === 'held' || (n.status === 'reserved' && n.paid_amount === 0)).length;
+      const release = h('input', { type: 'checkbox', checked: true });
+      const preview = h('div', { class: 'adm-prev' });
+      const go2 = h('button', { class: 'primary', type: 'button', disabled: true }, correcting ? 'Corregir resultado' : 'Finalizar sorteo');
+      const digits = () => input.value.replace(/\D/g, '').slice(0, 4);
+      const fill = () => {
+        const v = digits();
+        go2.disabled = v.length !== 4;
+        if (v.length !== 4) { preview.replaceChildren(h('p', { class: 'hint' }, 'Escribe las 4 cifras del resultado de la lotería para ver quién ganaría.')); return; }
+        preview.replaceChildren(...PRIZE_ORDER.filter((k) => d[`prize_${k}` as 'prize_last2']).map((k) => {
+          const n = pairFor(v, k);
+          const who = correcting && d.final_board ? holderOf(d.final_board[String(n)]) : holderLive(n);
+          return h('div', { class: 'adm-prev-row' },
+            h('div', {}, h('small', {}, PRIZE_NAME[k]), h('b', {}, `${pad(n)} · ${money(d[`prize_${k}` as 'prize_last2']!)}`)),
+            h('div', {}, who.name ? h('b', {}, who.name) : h('span', { class: 'hint' }, 'Sin dueño'), holderBadge(who.status)));
+        }));
+      };
+      input.addEventListener('input', () => { input.value = digits(); fill(); });
+      go2.addEventListener('click', () => {
+        const v = digits();
+        if (!confirm(correcting ? `¿Corregir el resultado a ${v}? Se recalculan los ganadores.` : `¿Finalizar el sorteo con el resultado ${v}? Se cierra la venta y se registran los ganadores.`)) return;
+        go2.disabled = true;
+        void run(() => act('finish', { number: v, releaseUnpaid: !correcting && release.checked }), 'Sorteo finalizado.', () => { close(); winnersDialog(); })
+          .finally(() => { if (go2.isConnected) go2.disabled = digits().length !== 4; });
+      });
+      fill();
+      return [
+        h('h2', {}, correcting ? 'Corregir resultado' : 'Finalizar sorteo'),
+        h('p', { class: 'hint' }, correcting
+          ? 'Escribe el resultado correcto. Los ganadores se recalculan con el tablero tal como quedó al finalizar.'
+          : 'Escribe el resultado de la lotería. Se cierra la venta, se registran los ganadores y el tablero queda guardado tal como está ahora.'),
+        h('label', {}, 'Resultado de la lotería (4 cifras)', input),
+        preview,
+        correcting ? null : h('label', { class: 'adm-check' }, release, h('span', {}, unpaidN ? `Liberar los ${unpaidN} números reservados sin pagar (no participan)` : 'No hay números reservados sin pagar')),
+        h('div', { class: 'actions' }, go2, btn('Cancelar', close)),
+      ];
+    }, true);
+  }
+
+  /** Los ganadores de un sorteo finalizado, con el botón para escribirles. */
+  function winnersDialog() {
+    dialog((close) => {
+      const d = data!.draw!;
+      const ws = data!.winners.filter((w) => w.draw_id === d.id).sort((a, b) => PRIZE_ORDER.indexOf(a.prize_key) - PRIZE_ORDER.indexOf(b.prize_key));
+      return [
+        h('h2', {}, 'Ganadores'),
+        h('p', { class: 'hint' }, `${d.name} · lotería ${d.winning_number ?? ''}`),
+        ws.length ? h('div', { class: 'adm-prev' }, ws.map((w) => {
+          const wa = w.contact && w.holder_status !== 'free'
+            ? link('Avisar por WhatsApp', whatsAppLink(w.contact, w.country_code ?? '57', ganadorMessage({ drawName: d.name, number: w.number, prize: money(w.prize), label: PRIZE_NAME[w.prize_key] })), 'wa small')
+            : null;
+          return h('div', { class: 'adm-prev-row' },
+            h('div', {}, h('small', {}, PRIZE_NAME[w.prize_key]), h('b', {}, `${pad(w.number)} · ${money(w.prize)}`)),
+            h('div', {}, w.customer_name ? h('b', {}, w.customer_name) : h('span', { class: 'hint' }, 'Sin dueño'),
+              w.contact ? h('small', {}, display(w.contact, w.country_code ?? '57')) : null, holderBadge(w.holder_status), wa));
+        })) : h('p', { class: 'hint' }, 'Este sorteo no tiene premios configurados, así que no hay ganadores que mostrar.'),
+        ws.some((w) => w.holder_status === 'reserved') ? h('p', { class: 'adm-err' }, 'Un ganador tenía el número reservado pero sin pagar. Decidan con su regla si el premio se entrega o queda desierto.') : null,
+        h('div', { class: 'actions wrap' },
+          btn('Publicar en la web', () => { close(); publishToWeb(); }, 'primary'),
+          btn('Corregir resultado', () => { close(); finishDialog(true); }),
+          btn('Cerrar', close)),
+      ];
+    }, true);
+  }
+
+  /** Lleva el resultado al formulario de "Sorteos realizados" ya lleno, para agregar las fotos de evidencia y publicar. */
+  function publishToWeb() {
+    const d = data!.draw!;
+    const ws = data!.winners.filter((w) => w.draw_id === d.id);
+    const results: Record<string, { prize: string; winner: string }> = {};
+    for (const k of PRIZE_ORDER) {
+      const w = ws.find((x) => x.prize_key === k);
+      if (w) results[k] = { prize: w.prize, winner: w.holder_status === 'paid' ? publicWinner(w.contact) : 'Desierto' };
+    }
+    try { sessionStorage.setItem('adm_prefill', JSON.stringify({ date: d.draw_date, number: d.winning_number ?? '', note: '', results })); } catch { /* sin almacenamiento */ }
+    go('#realizados/nuevo');
+  }
+
+  /** Quién tenía un número cuando se finalizó el sorteo. */
+  function snapshotDialog(n: number) {
+    dialog((close) => {
+      const d = data!.draw!;
+      const v = d.final_board?.[String(n)];
+      const w = data!.winners.find((x) => x.draw_id === d.id && x.number === n);
+      const st = holderOf(v);
+      return [
+        h('h2', {}, `Número ${pad(n)}`),
+        w ? h('p', { class: 'adm-win-note' }, `★ Ganó ${money(w.prize)} (${PRIZE_NAME[w.prize_key]})`) : null,
+        v?.name ? h('div', { class: 'adm-sum' }, h('b', {}, v.name), h('span', {}, display(v.contact, v.country ?? '57')), v.code ? h('span', { class: 'adm-code' }, v.code) : null) : h('p', { class: 'hint' }, 'Nadie lo tenía.'),
+        v?.name ? h('p', { class: 'hint' }, `${st.status === 'paid' ? 'Pagado' : 'Reservado sin completar el pago'}${v.paid ? ` · pagó ${peso(v.paid)}` : ''}`) : null,
+        h('div', { class: 'actions' }, v?.contact ? link('Escribir por WhatsApp', whatsAppLink(v.contact, v.country ?? '57', 'Hola 👋'), 'wa') : null, btn('Cerrar', close)),
+      ];
+    });
+  }
+
+  /* ---------- Vista: sorteos anteriores ---------- */
+  function drawsTab() {
+    const sums = new Map(data!.summary.map((x) => [x.draw_id, x]));
+    return [
+      h('p', { class: 'hint' }, 'Todos los sorteos, con su resultado y recaudo. Los finalizados se conservan para siempre.'),
+      h('div', { class: 'adm-list' }, data!.draws.map((d) => {
+        const sm = sums.get(d.id);
+        const ws = data!.winners.filter((w) => w.draw_id === d.id).sort((a, b) => PRIZE_ORDER.indexOf(a.prize_key) - PRIZE_ORDER.indexOf(b.prize_key));
+        const open = () => { drawId = d.id; picked.clear(); selectMode = false; go('#numeros'); };
+        return h('article', { class: `adm-res${d.id === data!.draw!.id ? ' current' : ''}` },
+          h('div', { class: 'adm-res-top' },
+            h('div', { class: 'adm-who' }, h('b', {}, d.name), h('span', {}, d.draw_date)),
+            badge(d.status === 'finished' ? `Finalizado · ${d.winning_number}` : STATUS_LABEL[d.status], d.status === 'open' ? 'ok' : d.status === 'finished' ? 'done' : d.status === 'closed' ? 'off' : 'warn')),
+          sm ? h('p', { class: 'adm-money' }, h('span', {}, `Recaudó ${peso(Number(sm.collected))}`), h('span', {}, `${sm.numbers_paid} números pagados`), h('span', {}, `${sm.customers} clientes`)) : null,
+          ws.length ? h('div', { class: 'adm-chips' }, ws.map((w) => h('span', { class: `adm-chip ${w.holder_status === 'paid' ? 'paid' : ''}` }, `${pad(w.number)} · ${w.customer_name ?? 'sin dueño'}`))) : null,
+          h('div', { class: 'actions' }, btn('Abrir tablero', open, 'small')));
+      })),
+    ];
+  }
+
+  /* ---------- Marco: sorteo, cifras y pestañas ---------- */
+  function emptyState() {
+    return h('div', { class: 'card' }, h('h2', {}, 'Todavía no hay un sorteo'),
+      h('p', { class: 'hint' }, 'Crea el sorteo con su valor por número y ábrelo para que los clientes puedan elegir sus números en la web.'),
+      h('div', { class: 'actions' }, btn('Crear el primer sorteo', () => go('#numeros/sorteo/nuevo'), 'primary')));
+  }
+
+  const setStatus = (label: string, status: 'open' | 'closed', ok: string, ask?: string, primary = false) =>
+    btn(label, () => { if (ask && !confirm(ask)) return; void run(() => act('set_status', { status }), ok); }, primary ? 'primary' : '');
+
+  function headerCard() {
+    const d = data!.draw!;
+    const sel = h('select', { 'aria-label': 'Sorteo' }, data!.draws.map((x) => h('option', { value: x.id, selected: x.id === d.id }, `${x.name} · ${x.draw_date}`)));
+    sel.addEventListener('change', () => { drawId = sel.value; picked.clear(); selectMode = false; void load().then(paint).catch((e) => say(e.message, false)); });
+    const finished = d.status === 'finished';
+    const prizes = [d.prize_last2, d.prize_first2, d.prize_middle2].filter(Boolean).length;
+    const info = finished
+      ? `Resultado de la lotería: ${d.winning_number} · finalizado ${d.finished_at ? when(d.finished_at) : ''} · ${peso(d.price_per_number)} por número`
+      : `${peso(d.price_per_number)} por número · ${prizes} premio(s) · retención ${d.hold_minutes} min · reservas vencen en ${d.reservation_hours} h · máx. ${d.max_numbers_per_reservation} por reserva${d.status === 'open' && d.closes_at ? ` · la venta cierra sola ${when(d.closes_at)}` : ''}`;
+    const canFinish = data!.migrated;
+    const acts: (Node | null)[] = [];
+    if (d.status === 'draft') acts.push(setStatus('Abrir venta', 'open', 'Venta abierta: ya se ve en la web.', undefined, true));
+    if (d.status === 'open') {
+      if (canFinish) acts.push(btn('Finalizar sorteo', () => finishDialog(false), 'primary'));
+      acts.push(setStatus('Cerrar venta', 'closed', 'Venta cerrada.', '¿Cerrar la venta? Los clientes ya no podrán elegir números. Lo reservado se conserva.'));
+    }
+    if (d.status === 'closed') {
+      if (canFinish) acts.push(btn('Finalizar sorteo', () => finishDialog(false), 'primary'));
+      acts.push(setStatus('Reabrir venta', 'open', 'Venta abierta de nuevo.'));
+    }
+    if (finished) acts.push(btn('Ver ganadores', () => winnersDialog(), 'primary'), btn('Publicar en la web', publishToWeb), btn('Corregir resultado', () => finishDialog(true)));
+    else acts.push(btn('Editar sorteo', () => go('#numeros/sorteo/editar')));
+    acts.push(btn('Nuevo sorteo', () => go('#numeros/sorteo/nuevo')));
+    if (d.status === 'open') acts.push(link('Ver en la web ↗', '/#numeros'));
+    acts.push(btn('Actualizar', () => void refresh().then(() => say('Actualizado.')).catch((e) => say(e.message, false))));
+    return h('div', { class: 'card adm-draw' },
+      h('div', { class: 'adm-draw-top' }, sel, badge(finished ? `Finalizado · ${d.winning_number}` : STATUS_LABEL[d.status], d.status === 'open' ? 'ok' : finished ? 'done' : d.status === 'closed' ? 'off' : 'warn')),
+      h('p', { class: 'hint' }, info),
+      h('div', { class: 'actions wrap' }, ...acts));
+  }
+
+  function statsRow() {
+    const d = data!.draw!;
+    const snap = d.status === 'finished' && d.final_board ? Object.values(d.final_board) : null;
+    const rows = snap ? snap.map((v) => ({ status: v.status === 'held' ? 'available' : v.status, paid: v.paid })) : data!.numbers.map((n) => ({ status: n.status as string, paid: n.paid_amount }));
+    const c: Record<string, number> = { available: 0, held: 0, reserved: 0, paid: 0 };
+    for (const r of rows) c[r.status]++;
+    const sumRow = data!.summary.find((x) => x.draw_id === d.id);
+    const collected = sumRow ? Number(sumRow.collected) : rows.reduce((a, r) => a + r.paid, 0);
+    const owed = rows.filter((r) => r.status === 'reserved').reduce((a, r) => a + Math.max(0, price() - r.paid), 0);
+    const stat = (v: string, l: string, cls = '') => h('div', { class: `adm-stat ${cls}` }, h('b', {}, v), h('span', {}, l));
+    return h('div', { class: 'adm-stats' },
+      stat(String(c.available), 'libres'), stat(String(c.reserved), snap ? 'reservados sin pagar' : 'reservados', 'warn'), stat(String(c.paid), 'pagados', 'ok'),
+      stat(peso(collected), 'recaudado', 'ok'), stat(peso(owed), snap ? 'sin pagar al cierre' : 'por cobrar', 'warn'));
+  }
+
+  function tabsBar() {
+    const t = (id: typeof tab, label: string, hash: string) => h('button', { type: 'button', class: `adm-tab${tab === id ? ' on' : ''}`, 'aria-current': tab === id ? 'page' : null, onclick: () => go(hash) }, label);
+    const pending = new Set(data!.numbers.filter((n) => n.status === 'reserved' && n.reservation_id).map((n) => n.reservation_id)).size;
+    return h('div', { class: 'adm-tabs', role: 'navigation' },
+      t('tablero', 'Tablero', '#numeros'),
+      t('reservas', pending ? `Reservas · ${pending} por cobrar` : 'Reservas', '#numeros/reservas'),
+      t('sorteos', 'Sorteos', '#numeros/sorteos'),
+      t('historial', 'Movimientos', '#numeros/historial'));
+  }
+
+  function paint() {
+    if (!content || !content.isConnected) return;
+    if (!data?.draw) { content.replaceChildren(emptyState()); return; }
+    const body = tab === 'reservas' ? reservationsTab() : tab === 'historial' ? historyTab() : tab === 'sorteos' ? drawsTab() : boardTab();
+    const banner = data.migrated ? null : h('div', { class: 'adm-err' }, 'Falta ejecutar la migración 0003 en Supabase (SQL Editor). Mientras tanto no se puede finalizar sorteos ni ver los ganadores y las estadísticas.');
+    content.replaceChildren(...[banner, headerCard(), statsRow(), tabsBar(), h('div', { class: 'card adm-body' }, body)].filter(Boolean) as Node[]);
+  }
+
+  /* ---------- Vista: crear / editar sorteo ---------- */
+  function drawFormView(mode: string) {
+    const editing = mode === 'editar' && data?.draw;
+    const wrap = h('div');
+    const render = (d: Partial<Draw>) => {
+      const inp = (v: unknown, attrs: Record<string, unknown> = {}) => h('input', { value: v ?? '', ...attrs });
+      const name = inp(d.name ?? '', { maxLength: 80, placeholder: 'Ej: Sorteo del 20 de diciembre' });
+      const date = inp(d.draw_date ?? new Date().toISOString().slice(0, 10), { type: 'date' });
+      const pr = inp(d.price_per_number ?? 10000, { inputMode: 'numeric', placeholder: '10000' });
+      const p1 = inp(d.prize_last2 ?? '', { maxLength: 120, placeholder: 'Ej: 200000 (vacío = no hay este premio)' });
+      const p2 = inp(d.prize_first2 ?? '', { maxLength: 120, placeholder: 'Ej: 50000' });
+      const p3 = inp(d.prize_middle2 ?? '', { maxLength: 120, placeholder: 'Ej: 50000' });
+      const hold = inp(d.hold_minutes ?? 5, { inputMode: 'numeric' });
+      const hrs = inp(d.reservation_hours ?? 24, { inputMode: 'numeric' });
+      const max = inp(d.max_numbers_per_reservation ?? 10, { inputMode: 'numeric' });
+      const unpaid = inp(d.max_unpaid_per_contact ?? 20, { inputMode: 'numeric' });
+      const showCloses = data?.migrated !== false;
+      // Hora de Colombia (UTC-5, sin horario de verano) <-> el campo datetime-local
+      const toLocal = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('sv-SE', { timeZone: 'America/Bogota' }).replace(' ', 'T').slice(0, 16) : '');
+      const closes = inp(toLocal(d.closes_at), { type: 'datetime-local' });
+      const num = (el: HTMLInputElement) => Number(String(el.value).replace(/[^\d]/g, ''));
+      wrap.replaceChildren(h('div', { class: 'card' },
+        h('h2', {}, editing ? 'Editar sorteo' : 'Nuevo sorteo'),
+        h('p', { class: 'hint' }, 'Se crea como borrador: no aparece en la web hasta que abras la venta.'),
+        h('div', { class: 'row' }, h('label', {}, 'Nombre', name), h('label', {}, 'Fecha del sorteo', date)),
+        h('label', {}, 'Valor de cada número (COP)', pr),
+        showCloses ? h('label', {}, 'Cierre automático de la venta (opcional, hora de Colombia)', closes) : null,
+        showCloses ? h('p', { class: 'hint', style: 'margin-top:-6px' }, 'A esa hora la venta se cierra sola y la web deja de ofrecer el sorteo. Déjalo vacío para cerrarla tú.') : null,
+        h('h3', {}, 'Premios'),
+        h('p', { class: 'hint' }, 'Deja vacío el que no se juegue.'),
+        h('div', { class: 'row' }, h('label', {}, 'Dos últimas cifras', p1), h('label', {}, 'Dos primeras cifras', p2)),
+        h('label', {}, 'Dos del medio', p3),
+        h('h3', {}, 'Reglas de la venta'),
+        h('div', { class: 'row' },
+          h('label', {}, 'Minutos que se guarda la selección mientras el cliente llena sus datos', hold),
+          h('label', {}, 'Horas que dura una reserva sin pagar antes de liberarse sola', hrs)),
+        h('div', { class: 'row' },
+          h('label', {}, 'Máximo de números por reserva', max),
+          h('label', {}, 'Máximo de números sin pagar por cliente', unpaid)),
+        kit.actions(async () => {
+          const body = {
+            id: editing ? d.id : undefined, name: name.value, date: date.value, price: num(pr),
+            prizes: { last2: p1.value, first2: p2.value, middle2: p3.value },
+            holdMinutes: num(hold), reservationHours: num(hrs), maxNumbers: num(max), maxUnpaid: num(unpaid),
+            closesAt: showCloses ? (closes.value ? new Date(`${closes.value}:00-05:00`).toISOString() : '') : undefined,
+          };
+          const r = await api('/api/admin/numeros', { action: 'save_draw', ...body });
+          drawId = r.id;
+          say('Sorteo guardado.');
+          go('#numeros');
+        }, '#numeros', 'Guardar sorteo')));
+    };
+    if (editing) render(data!.draw!); else render({});
+    return [kit.back('#numeros', '← Volver a números y reservas'), wrap];
+  }
+
+  /* ---------- Entradas para admin.js ---------- */
+  return {
+    /** Texto de la tarjeta del inicio. */
+    async summary(): Promise<string> {
+      try {
+        await load();
+        if (!data?.draw) return 'Sin sorteo creado';
+        const owed = data.numbers.filter((n) => n.status === 'reserved').length;
+        const collected = data.numbers.reduce((s, n) => s + n.paid_amount, 0);
+        return `${data.draw.name} · ${owed} por cobrar · ${peso(collected)} recaudado`;
+      } catch (e) { return (e as Error).message; }
+    },
+
+    /** parts = hash completo dividido por "/", ej. ['numeros', 'reservas']. */
+    async view(parts: string[]): Promise<Node[]> {
+      clearInterval(pollTimer);
+      const [, a, b] = parts;
+      if (a === 'sorteo') {
+        if (!data) { try { await load(); } catch { /* el formulario de "nuevo" no lo necesita */ } }
+        return drawFormView(b);
+      }
+      tab = a === 'reservas' ? 'reservas' : a === 'historial' ? 'historial' : a === 'sorteos' ? 'sorteos' : 'tablero';
+      content = h('div', {}, h('p', { class: 'hint' }, 'Cargando…'));
+      load().then(paint).catch((e: Error) => content?.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'No se pudo cargar'), h('p', { class: 'hint' }, e.message))));
+      // Reservas nuevas desde la web aparecen solas, sin tocar nada.
+      pollTimer = window.setInterval(() => {
+        if (!content?.isConnected) { clearInterval(pollTimer); return; }
+        if (document.hidden || document.querySelector('dialog[open]') || document.activeElement?.matches('input, select, textarea')) return;
+        void load().then(paint).catch(() => {});
+      }, 15_000);
+      return [kit.back('#'), content];
+    },
+  };
+}
