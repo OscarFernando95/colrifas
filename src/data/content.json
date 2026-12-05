@@ -1,6 +1,15 @@
 {
-  "whatsappUrl": "https://chat.whatsapp.com/ImxddmUt14BEXxVHQdv9VE?s=cl&p=a&iam=2",
-  "nextDraw": null,
+  "whatsappUrl": "https://chat.whatsapp.com/BxfHQdoM5yj2cQxKMkxbb4?s=cl&p=a&iam=2",
+  "nextDraw": {
+    "id": "sorteo-mwtsh2wv",
+    "date": "2026-11-24",
+    "prizes": {
+      "last2": "50000",
+      "first2": "1 Puesto Grátis",
+      "middle2": "1 Puesto Grátis"
+    },
+    "note": ""
+  },
   "draws": [
     {
       "id": "sorteo-mw3kxhfz",
@@ -27,5 +36,12 @@
     }
   ],
   "drawsTotal": 1,
-  "testimonials": []
+  "testimonials": [
+    {
+      "id": "testimonio-mwmvrczg",
+      "name": "Jennifer",
+      "text": "Ganadora de 100k",
+      "image": "/evidencias/mwmvs6t5-3779e8bb.jpg"
+    }
+  ]
 }
