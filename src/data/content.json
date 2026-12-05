@@ -1,41 +1,8 @@
 {
   "whatsappUrl": "https://chat.whatsapp.com/BxfHQdoM5yj2cQxKMkxbb4?s=cl&p=a&iam=2",
-  "nextDraw": {
-    "id": "sorteo-mwtsh2wv",
-    "date": "2026-11-24",
-    "prizes": {
-      "last2": "50000",
-      "first2": "1 Puesto Grátis",
-      "middle2": "1 Puesto Grátis"
-    },
-    "note": ""
-  },
-  "draws": [
-    {
-      "id": "sorteo-mw3kxhfz",
-      "date": "2026-11-02",
-      "number": "3672",
-      "note": "",
-      "results": {
-        "last2": {
-          "prize": "$200.000",
-          "winner": "324•••8604"
-        },
-        "first2": {
-          "prize": "$50.000",
-          "winner": "320•••6935"
-        },
-        "middle2": {
-          "prize": "$50.000",
-          "winner": "322•••5283"
-        }
-      },
-      "images": [
-        "/evidencias/mw3l02nf-e4ab667e.jpg"
-      ]
-    }
-  ],
-  "drawsTotal": 1,
+  "nextDraw": null,
+  "draws": [],
+  "drawsTotal": 0,
   "testimonials": [
     {
       "id": "testimonio-mwmvrczg",
