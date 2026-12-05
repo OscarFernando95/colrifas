@@ -6,9 +6,9 @@ export const SITE = {
   locale: 'es_CO',
   // El enlace del grupo vive en content.json (se edita desde /admin): todos los botones lo leen de aquí.
   whatsappUrl: content.whatsappUrl,
-  // WhatsApp del equipo para recibir las reservas (solo dígitos con indicativo, ej. 573001234567).
-  // Mientras esté vacío, el cliente copia su reserva y la envía en el grupo. Pendiente: pasarlo al panel /admin.
-  teamWhatsapp: '3219195470',
+  // Respaldo: WhatsApp para las reservas si un sorteo no tiene número elegido.
+  // Los números del equipo se administran en /admin → Números y reservas → WhatsApp del equipo.
+  teamWhatsapp: '3103259919',
   // Contenedores de Google Tag Manager: se cargan todos en cada página.
   gtmIds: ['GTM-WZCX9K8X', 'GTM-T3S7C6KH'],
   ogImage: '/img/og-colrifas-v2.jpg',

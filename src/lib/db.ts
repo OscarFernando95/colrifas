@@ -60,11 +60,14 @@ export function dbError(e: { message?: string; details?: string } | null | undef
 export async function openDraw() {
   const cols = 'id,name,draw_date,price_per_number,prize_last2,prize_first2,prize_middle2,hold_minutes,reservation_hours,max_numbers_per_reservation';
   const pick = (c: string) => db().from('draws').select(c).eq('status', 'open').limit(1).maybeSingle();
+  // De lo más completo a lo básico: si una migración aún no se ejecutó, se sigue sin esa parte.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let { data, error } = (await pick(cols + ',closes_at')) as { data: any; error: any };
-  // Si la migración 0003 aún no se ejecutó, la columna closes_at no existe: se sigue sin ella.
-  if (error && /closes_at/.test(error.message ?? '')) ({ data, error } = (await pick(cols)) as { data: any; error: any });
+  let res = (await pick(cols + ',closes_at,team_numbers(phone)')) as { data: any; error: any };
+  if (res.error && /team_number/.test(res.error.message ?? '')) res = (await pick(cols + ',closes_at')) as typeof res;
+  if (res.error && /closes_at/.test(res.error.message ?? '')) res = (await pick(cols)) as typeof res;
+  const { data, error } = res;
   if (error) throw error;
   if (data?.closes_at && Date.parse(data.closes_at) <= Date.now()) return null;
-  return data as (typeof data & { closes_at?: string | null }) | null;
+  if (!data) return null;
+  return { ...data, teamPhone: (data.team_numbers?.phone ?? null) as string | null };
 }

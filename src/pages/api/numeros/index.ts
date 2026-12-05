@@ -34,6 +34,8 @@ export const GET: APIRoute = async ({ request, clientAddress }) => {
         reservationHours: draw.reservation_hours,
         maxNumbers: draw.max_numbers_per_reservation,
         closesAt: draw.closes_at ?? null,
+        // WhatsApp del equipo elegido para este sorteo (es público: es a donde escribe el cliente).
+        teamPhone: draw.teamPhone,
       },
       numbers: (data as { num: number; state: string; mine: boolean; held_until: string | null }[]).map((r) => ({
         n: r.num,

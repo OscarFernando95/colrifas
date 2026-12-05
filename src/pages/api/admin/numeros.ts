@@ -23,7 +23,14 @@ export const GET: APIRoute = async ({ request, cookies }) => {
     const wanted = new URL(request.url).searchParams.get('draw');
     const { data: draws, error } = await db().from('draws').select('*').order('draw_date', { ascending: false }).order('created_at', { ascending: false });
     if (error) throw error;
-    if (!draws?.length) return json({ now: new Date().toISOString(), draws: [], draw: null });
+
+    // Números de WhatsApp del equipo (migración 0004). null = aún no se ejecutó.
+    const tn = await db().from('team_numbers').select('id,label,phone').order('created_at');
+    if (tn.error && !needsMigration(tn.error)) throw tn.error;
+    const teamNumbers = tn.error ? null : tn.data;
+
+    // Sin ningún sorteo todavía (base en blanco): la misma forma de siempre, con todo vacío.
+    if (!draws?.length) return json({ now: new Date().toISOString(), migrated: true, teamNumbers, draws: [], draw: null, numbers: [], reservations: [], audit: [], winners: [], summary: [] });
 
     const draw = draws.find((d) => d.id === wanted) ?? draws.find((d) => d.status === 'open') ?? draws[0];
     await db().rpc('release_expired', { p_draw: draw.id });
@@ -47,7 +54,7 @@ export const GET: APIRoute = async ({ request, cookies }) => {
       migrated = false;
     }
 
-    return json({ now: new Date().toISOString(), migrated, draws, draw, numbers: nums.data, reservations: res.data, audit: aud.data, winners, summary });
+    return json({ now: new Date().toISOString(), migrated, teamNumbers, draws, draw, numbers: nums.data, reservations: res.data, audit: aud.data, winners, summary });
   } catch (e) {
     const err = dbError(e as { message?: string });
     return fail(err.error, err.status, err.code);
@@ -81,10 +88,14 @@ function drawFields(b: any): { ok: true; row: Record<string, unknown> } | { ok: 
   if (prizes.some((p) => p === null)) return { ok: false, error: 'Revisa los premios.' };
   const closes = closesAtOf(b?.closesAt);
   if (!closes.ok) return closes;
+  // undefined solo cuando la migración 0004 aún no está; si no, elegir el número es obligatorio.
+  const team = b?.teamNumberId;
+  if (team !== undefined && !(typeof team === 'string' && UUID.test(team))) return { ok: false, error: 'Elige a qué WhatsApp llegan las reservas.' };
   return {
     ok: true,
     row: {
       ...(closes.value !== undefined ? { closes_at: closes.value } : {}),
+      ...(team !== undefined ? { team_number_id: team } : {}),
       name, draw_date: date, price_per_number: price, hold_minutes: hold, reservation_hours: hours,
       max_numbers_per_reservation: max, max_unpaid_per_contact: unpaid,
       prize_last2: prizes[0] || null, prize_first2: prizes[1] || null, prize_middle2: prizes[2] || null,
@@ -117,6 +128,29 @@ export const POST: APIRoute = async ({ request, cookies }) => {
       const { data, error } = await db().from('draws').insert({ ...f.row, status: 'draft' }).select('id').single();
       if (error) throw error;
       return json({ ok: true, id: data.id });
+    }
+    // --- Números de WhatsApp del equipo ---
+    if (action === 'save_number') {
+      const label = strIn(b.label, 40);
+      let phone = typeof b.phone === 'string' ? b.phone.replace(/\D/g, '') : '';
+      if (phone.length === 10) phone = DEFAULT_COUNTRY + phone;
+      if (!label) return fail('Ponle un nombre al número (por ejemplo, quién lo atiende).');
+      if (!/^\d{11,15}$/.test(phone)) return fail('Escribe el celular completo, por ejemplo 300 123 4567.');
+      if (b.id !== undefined && !(typeof b.id === 'string' && UUID.test(b.id))) return fail('Número inválido.');
+      const table = db().from('team_numbers');
+      const { error } = b.id ? await table.update({ label, phone }).eq('id', b.id) : await table.insert({ label, phone });
+      if (error?.code === '23505') return fail('Ese número ya está registrado.', 409, 'duplicate');
+      if (error) throw error;
+      return json({ ok: true });
+    }
+    if (action === 'delete_number') {
+      if (!(typeof b.id === 'string' && UUID.test(b.id))) return fail('Número inválido.');
+      const used = await db().from('draws').select('name').eq('team_number_id', b.id).neq('status', 'finished').limit(1);
+      if (used.error) throw used.error;
+      if (used.data.length) return fail(`Lo usa el sorteo "${used.data[0].name}". Cámbiale el número primero.`, 409, 'in_use');
+      const { error } = await db().from('team_numbers').delete().eq('id', b.id);
+      if (error) throw error;
+      return json({ ok: true });
     }
     if (action === 'set_status') {
       if (!draw || !['draft', 'open', 'closed'].includes(b.status)) return fail('Solicitud inválida.');

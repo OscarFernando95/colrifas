@@ -42,6 +42,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       numbers: r.numbers,
       total: r.total,
       expiresAt: r.expires_at,
+      teamPhone: draw.teamPhone,
       draw: { name: draw.name, date: draw.draw_date, price: draw.price_per_number },
     });
   } catch (e) {

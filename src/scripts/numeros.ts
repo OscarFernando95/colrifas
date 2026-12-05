@@ -10,9 +10,9 @@ type State = 'available' | 'held' | 'reserved' | 'paid';
 interface Cell { state: State; mine: boolean; until: number | null }
 interface DrawInfo {
   id: string; name: string; date: string; price: number;
-  prizes: Record<PrizeKey, string>; holdMinutes: number; reservationHours: number; maxNumbers: number; closesAt: string | null;
+  prizes: Record<PrizeKey, string>; holdMinutes: number; reservationHours: number; maxNumbers: number; closesAt: string | null; teamPhone: string | null;
 }
-interface Reservation { code: string; numbers: number[]; total: number; expiresAt: string; name: string; contact: string }
+interface Reservation { code: string; numbers: number[]; total: number; expiresAt: string; name: string; contact: string; teamPhone: string | null }
 
 const root = document.querySelector<HTMLElement>('[data-numeros]');
 if (root) init(root);
@@ -390,7 +390,7 @@ function init(root: HTMLElement) {
         if (r.status === 409) { modal.close(); toast(r.data?.error ?? 'Tu selección cambió. Elige de nuevo.'); selected = new Set(); render(); void load(); return; }
         return showErr(r.data?.error ?? 'No se pudo reservar. Inténtalo de nuevo.');
       }
-      last = { code: r.data.code, numbers: r.data.numbers, total: r.data.total, expiresAt: r.data.expiresAt, name, contact };
+      last = { code: r.data.code, numbers: r.data.numbers, total: r.data.total, expiresAt: r.data.expiresAt, name, contact, teamPhone: r.data.teamPhone ?? null };
       selected = new Set();
       render();
       showDone(last);
@@ -422,8 +422,9 @@ function init(root: HTMLElement) {
     const span = hours % 24 === 0 ? `${hours / 24} ${hours === 24 ? 'día' : 'días'}` : `${hours} horas`;
     const link = q<HTMLAnchorElement>('[data-n-wa]');
     const label = q('[data-n-wa-label]');
-    if (team) {
-      link.href = `https://wa.me/${team}?text=${encodeURIComponent(messageFor(r))}`;
+    const to = r.teamPhone || team; // el número elegido para el sorteo; si no tiene, el general de site.ts
+    if (to) {
+      link.href = `https://wa.me/${to}?text=${encodeURIComponent(messageFor(r))}`;
       label.textContent = 'Enviar por WhatsApp';
       q('[data-n-done-note]').textContent = `Envíanos tu reserva por WhatsApp y te indicamos cómo pagar. Tus números quedan guardados por ${span}.`;
     } else {

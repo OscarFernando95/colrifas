@@ -8,7 +8,7 @@ interface Num { number: number; status: Status; reservation_id: string | null; p
 interface Res { id: string; code: string; customer_name: string; contact: string; contact_key: string; country_code: string; source: 'web' | 'admin'; created_at: string }
 interface Draw {
   id: string; name: string; draw_date: string; price_per_number: number; status: 'draft' | 'open' | 'closed' | 'finished';
-  closes_at?: string | null; finished_at?: string | null; winning_number?: string | null;
+  team_number_id?: string | null; closes_at?: string | null; finished_at?: string | null; winning_number?: string | null;
   final_board?: Record<string, { status: Status; paid: number; res: string | null; code: string | null; name: string | null; contact: string | null; country: string | null; key: string | null }> | null;
   prize_last2: string | null; prize_first2: string | null; prize_middle2: string | null;
   hold_minutes: number; reservation_hours: number; max_numbers_per_reservation: number; max_unpaid_per_contact: number;
@@ -16,7 +16,8 @@ interface Draw {
 interface Audit { id: number; at: string; actor: string; action: string; numbers: number[] | null; reservation_id: string | null; detail: any }
 interface Winner { draw_id: string; prize_key: 'last2' | 'first2' | 'middle2'; number: number; prize: string; reservation_id: string | null; customer_name: string | null; contact: string | null; country_code: string | null; contact_key: string | null; holder_status: 'paid' | 'reserved' | 'free' }
 interface Summary { draw_id: string; collected: number; customers: number; numbers_paid: number; numbers_reserved: number }
-interface Data { now: string; migrated: boolean; draws: Draw[]; draw: Draw | null; numbers: Num[]; reservations: Res[]; audit: Audit[]; winners: Winner[]; summary: Summary[] }
+interface TeamNumber { id: string; label: string; phone: string }
+interface Data { now: string; migrated: boolean; teamNumbers: TeamNumber[] | null; draws: Draw[]; draw: Draw | null; numbers: Num[]; reservations: Res[]; audit: Audit[]; winners: Winner[]; summary: Summary[] }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Kit = any;
@@ -547,11 +548,43 @@ function build(kit: Kit) {
   function emptyState() {
     return h('div', { class: 'card' }, h('h2', {}, 'Todavía no hay un sorteo'),
       h('p', { class: 'hint' }, 'Crea el sorteo con su valor por número y ábrelo para que los clientes puedan elegir sus números en la web.'),
-      h('div', { class: 'actions' }, btn('Crear el primer sorteo', () => go('#numeros/sorteo/nuevo'), 'primary')));
+      h('div', { class: 'actions' }, btn('Crear el primer sorteo', () => go('#numeros/sorteo/nuevo'), 'primary'), data?.teamNumbers ? btn('WhatsApp del equipo', () => go('#numeros/whatsapp')) : null));
   }
 
   const setStatus = (label: string, status: 'open' | 'closed', ok: string, ask?: string, primary = false) =>
     btn(label, () => { if (ask && !confirm(ask)) return; void run(() => act('set_status', { status }), ok); }, primary ? 'primary' : '');
+
+  const phoneText = (p: string) => (p.startsWith('57') && p.length === 12 ? `${p.slice(2, 5)} ${p.slice(5, 8)} ${p.slice(8)}` : `+${p}`);
+  const teamText = (id?: string | null) => {
+    const t = data!.teamNumbers?.find((x) => x.id === id);
+    return t ? `Las reservas llegan a: ${t.label} · ${phoneText(t.phone)}` : 'Este sorteo no tiene WhatsApp elegido: edítalo y escoge uno.';
+  };
+
+  /* ---------- Vista: números de WhatsApp del equipo ---------- */
+  function numbersView() {
+    const wrap = h('div');
+    const render = () => {
+      const row = (t?: TeamNumber) => {
+        const label = h('input', { value: t?.label ?? '', maxLength: 40, placeholder: 'Ej: Ventas Camila' });
+        const phone = h('input', { value: t ? phoneText(t.phone) : '', maxLength: 20, inputMode: 'tel', placeholder: '300 123 4567' });
+        const send = async (body: Record<string, unknown>, ok: string) => {
+          try { await api('/api/admin/numeros', body); await load(); render(); say(ok); } catch (e) { say((e as Error).message, false); }
+        };
+        return h('div', { class: 'card' },
+          t ? null : h('h3', { style: 'margin-top:0' }, 'Agregar un número'),
+          h('div', { class: 'row' }, h('label', {}, 'Nombre', label), h('label', {}, 'Celular de WhatsApp', phone)),
+          h('div', { class: 'actions' },
+            btn(t ? 'Guardar' : 'Agregar', () => void send({ action: 'save_number', id: t?.id, label: label.value, phone: phone.value }, 'Número guardado.'), 'primary small'),
+            t ? btn('Eliminar', () => { if (confirm(`¿Eliminar el número ${t.label}?`)) void send({ action: 'delete_number', id: t.id }, 'Número eliminado.'); }, 'danger small') : null));
+      };
+      const list = data?.teamNumbers;
+      wrap.replaceChildren(...(list
+        ? [h('h2', {}, 'WhatsApp del equipo'), h('p', { class: 'hint' }, 'A estos números pueden llegar las reservas hechas en la web. En cada sorteo se elige uno.'), ...list.map((t) => row(t)), row()]
+        : [h('p', { class: 'adm-err' }, 'Falta ejecutar la migración 0004 en Supabase (SQL Editor).')]));
+    };
+    render();
+    return [kit.back('#numeros', '← Volver a números y reservas'), wrap];
+  }
 
   function headerCard() {
     const d = data!.draw!;
@@ -576,11 +609,13 @@ function build(kit: Kit) {
     if (finished) acts.push(btn('Ver ganadores', () => winnersDialog(), 'primary'), btn('Publicar en la web', publishToWeb), btn('Corregir resultado', () => finishDialog(true)));
     else acts.push(btn('Editar sorteo', () => go('#numeros/sorteo/editar')));
     acts.push(btn('Nuevo sorteo', () => go('#numeros/sorteo/nuevo')));
+    if (data!.teamNumbers) acts.push(btn('WhatsApp del equipo', () => go('#numeros/whatsapp')));
     if (d.status === 'open') acts.push(link('Ver en la web ↗', '/#numeros'));
     acts.push(btn('Actualizar', () => void refresh().then(() => say('Actualizado.')).catch((e) => say(e.message, false))));
     return h('div', { class: 'card adm-draw' },
       h('div', { class: 'adm-draw-top' }, sel, badge(finished ? `Finalizado · ${d.winning_number}` : STATUS_LABEL[d.status], d.status === 'open' ? 'ok' : finished ? 'done' : d.status === 'closed' ? 'off' : 'warn')),
       h('p', { class: 'hint' }, info),
+      !finished && data!.teamNumbers ? h('p', { class: 'hint' }, teamText(d.team_number_id)) : null,
       h('div', { class: 'actions wrap' }, ...acts));
   }
 
@@ -634,6 +669,8 @@ function build(kit: Kit) {
       const max = inp(d.max_numbers_per_reservation ?? 10, { inputMode: 'numeric' });
       const unpaid = inp(d.max_unpaid_per_contact ?? 20, { inputMode: 'numeric' });
       const showCloses = data?.migrated !== false;
+      const numbers = data?.teamNumbers ?? null;
+      const team = numbers ? h('select', {}, h('option', { value: '' }, 'Elige un número…'), numbers.map((t) => h('option', { value: t.id, selected: t.id === d.team_number_id }, `${t.label} · ${phoneText(t.phone)}`))) : null;
       // Hora de Colombia (UTC-5, sin horario de verano) <-> el campo datetime-local
       const toLocal = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('sv-SE', { timeZone: 'America/Bogota' }).replace(' ', 'T').slice(0, 16) : '');
       const closes = inp(toLocal(d.closes_at), { type: 'datetime-local' });
@@ -645,6 +682,8 @@ function build(kit: Kit) {
         h('label', {}, 'Valor de cada número (COP)', pr),
         showCloses ? h('label', {}, 'Cierre automático de la venta (opcional, hora de Colombia)', closes) : null,
         showCloses ? h('p', { class: 'hint', style: 'margin-top:-6px' }, 'A esa hora la venta se cierra sola y la web deja de ofrecer el sorteo. Déjalo vacío para cerrarla tú.') : null,
+        team ? h('label', {}, 'WhatsApp que recibe las reservas de la web', team) : null,
+        team ? h('div', { class: 'actions', style: 'margin:-4px 0 12px' }, btn('Administrar números', () => go('#numeros/whatsapp'), 'small')) : null,
         h('h3', {}, 'Premios'),
         h('p', { class: 'hint' }, 'Deja vacío el que no se juegue.'),
         h('div', { class: 'row' }, h('label', {}, 'Dos últimas cifras', p1), h('label', {}, 'Dos primeras cifras', p2)),
@@ -657,7 +696,9 @@ function build(kit: Kit) {
           h('label', {}, 'Máximo de números por reserva', max),
           h('label', {}, 'Máximo de números sin pagar por cliente', unpaid)),
         kit.actions(async () => {
+          if (team && !team.value) throw new Error('Elige a qué WhatsApp llegan las reservas.');
           const body = {
+            teamNumberId: team ? team.value : undefined,
             id: editing ? d.id : undefined, name: name.value, date: date.value, price: num(pr),
             prizes: { last2: p1.value, first2: p2.value, middle2: p3.value },
             holdMinutes: num(hold), reservationHours: num(hrs), maxNumbers: num(max), maxUnpaid: num(unpaid),
@@ -690,6 +731,10 @@ function build(kit: Kit) {
     async view(parts: string[]): Promise<Node[]> {
       clearInterval(pollTimer);
       const [, a, b] = parts;
+      if (a === 'whatsapp') {
+        try { await load(); } catch (e) { say((e as Error).message, false); }
+        return numbersView();
+      }
       if (a === 'sorteo') {
         if (!data) { try { await load(); } catch { /* el formulario de "nuevo" no lo necesita */ } }
         return drawFormView(b);
