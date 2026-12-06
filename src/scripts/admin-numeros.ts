@@ -36,7 +36,7 @@ const money = (v: string) => (/^\d+$/.test(v) ? '$' + Number(v).toLocaleString('
 const publicWinner = (contact: string | null) => (!contact ? '' : isUsername(contact) ? `@${handleOf(contact).slice(0, 2)}•••` : contact);
 const ACTION_LABEL: Record<string, string> = {
   reservar: 'Reserva desde la web', asignar: 'Asignó números', pagar: 'Marcó pagado', abono: 'Registró un abono',
-  finalizar: 'Finalizó el sorteo', corregir_resultado: 'Corrigió el resultado de la lotería',
+  eliminar_sorteo: 'Eliminó un sorteo', finalizar: 'Finalizó el sorteo', corregir_resultado: 'Corrigió el resultado de la lotería',
   liberar: 'Liberó números', extender: 'Cambió el vencimiento', reserva_expirada: 'Reserva vencida (se liberó sola)', editar_cliente: 'Corrigió datos del cliente',
 };
 
@@ -53,7 +53,7 @@ function build(kit: Kit) {
   let offset = 0; // hora del servidor − hora de este equipo
   let drawId = '';
   try { drawId = sessionStorage.getItem('adm_draw') ?? ''; } catch { /* sin almacenamiento */ }
-  let tab: 'tablero' | 'reservas' | 'sorteos' | 'historial' = 'tablero';
+  let tab: 'lista' | 'tablero' | 'reservas' | 'historial' = 'lista';
   let filter: 'pendientes' | 'pagadas' | 'liberadas' | 'todas' = 'pendientes';
   let search = '';
   let selectMode = false;
@@ -525,24 +525,36 @@ function build(kit: Kit) {
     });
   }
 
-  /* ---------- Vista: sorteos anteriores ---------- */
-  function drawsTab() {
-    const sums = new Map(data!.summary.map((x) => [x.draw_id, x]));
-    return [
-      h('p', { class: 'hint' }, 'Todos los sorteos, con su resultado y recaudo. Los finalizados se conservan para siempre.'),
-      h('div', { class: 'adm-list' }, data!.draws.map((d) => {
-        const sm = sums.get(d.id);
-        const ws = data!.winners.filter((w) => w.draw_id === d.id).sort((a, b) => PRIZE_ORDER.indexOf(a.prize_key) - PRIZE_ORDER.indexOf(b.prize_key));
-        const open = () => { drawId = d.id; picked.clear(); selectMode = false; go('#numeros'); };
-        return h('article', { class: `adm-res${d.id === data!.draw!.id ? ' current' : ''}` },
-          h('div', { class: 'adm-res-top' },
-            h('div', { class: 'adm-who' }, h('b', {}, d.name), h('span', {}, d.draw_date)),
-            badge(d.status === 'finished' ? `Finalizado · ${d.winning_number}` : STATUS_LABEL[d.status], d.status === 'open' ? 'ok' : d.status === 'finished' ? 'done' : d.status === 'closed' ? 'off' : 'warn')),
-          sm ? h('p', { class: 'adm-money' }, h('span', {}, `Recaudó ${peso(Number(sm.collected))}`), h('span', {}, `${sm.numbers_paid} números pagados`), h('span', {}, `${sm.customers} clientes`)) : null,
-          ws.length ? h('div', { class: 'adm-chips' }, ws.map((w) => h('span', { class: `adm-chip ${w.holder_status === 'paid' ? 'paid' : ''}` }, `${pad(w.number)} · ${w.customer_name ?? 'sin dueño'}`))) : null,
-          h('div', { class: 'actions' }, btn('Abrir tablero', open, 'small')));
-      })),
+  /* ---------- Vista de entrada: lista de sorteos ---------- */
+  function drawCard(d: Draw) {
+    const sm = data!.summary.find((x) => x.draw_id === d.id);
+    const ws = data!.winners.filter((w) => w.draw_id === d.id).sort((a, b) => PRIZE_ORDER.indexOf(a.prize_key) - PRIZE_ORDER.indexOf(b.prize_key));
+    const open = () => { drawId = d.id; picked.clear(); selectMode = false; go('#numeros/tablero'); };
+    const team = data!.teamNumbers?.find((t) => t.id === d.team_number_id);
+    return h('article', { class: 'adm-res' },
+      h('div', { class: 'adm-res-top' },
+        h('div', { class: 'adm-who' }, h('b', {}, d.name), h('span', {}, `${d.draw_date} · ${peso(d.price_per_number)} por número${team ? ` · ${team.label}` : ''}`)),
+        badge(d.status === 'finished' ? `Finalizado · ${d.winning_number}` : STATUS_LABEL[d.status], d.status === 'open' ? 'ok' : d.status === 'finished' ? 'done' : d.status === 'closed' ? 'off' : 'warn')),
+      sm ? h('p', { class: 'adm-money' }, h('span', {}, `Recaudado ${peso(Number(sm.collected))}`), h('span', {}, `${sm.numbers_paid} pagados`), d.status === 'finished' ? null : h('span', {}, `${sm.numbers_reserved} reservados`), h('span', {}, `${sm.customers} clientes`)) : null,
+      d.status === 'open' && d.closes_at ? h('p', { class: 'hint', style: 'margin:0' }, `La venta cierra sola ${when(d.closes_at)}`) : null,
+      ws.length ? h('div', { class: 'adm-chips' }, ws.map((w) => h('span', { class: `adm-chip ${w.holder_status === 'paid' ? 'paid' : ''}` }, `${pad(w.number)} · ${w.customer_name ?? 'sin dueño'}`))) : null,
+      h('div', { class: 'actions' }, btn('Abrir sorteo', open, 'primary small')));
+  }
+
+  /** Con la venta abierta primero, luego las cerradas, los borradores y al final los finalizados (los más recientes arriba). */
+  function drawsList() {
+    const by = (st: Draw['status'], desc = false) => data!.draws.filter((d) => d.status === st).sort((a, b) => (desc ? -1 : 1) * a.draw_date.localeCompare(b.draw_date));
+    const groups: [string, string, Draw[]][] = [
+      ['Con la venta abierta', 'Los clientes pueden elegir números en la web.', by('open')],
+      ['Con la venta cerrada', 'Siguen en curso: se cobra y se gestiona, pero ya no se venden números.', by('closed')],
+      ['Borradores', 'Todavía no se ven en la web.', by('draft')],
+      ['Finalizados', 'Ya se jugaron. Quedan guardados como historial.', by('finished', true)],
     ];
+    return groups.filter(([, , list]) => list.length).flatMap(([title, hint, list]) => [
+      h('h2', { style: 'margin:18px 0 2px' }, `${title} · ${list.length}`),
+      h('p', { class: 'hint' }, hint),
+      h('div', { class: 'adm-list' }, list.map(drawCard)),
+    ]);
   }
 
   /* ---------- Marco: sorteo, cifras y pestañas ---------- */
@@ -550,6 +562,18 @@ function build(kit: Kit) {
     return h('div', { class: 'card' }, h('h2', {}, 'Todavía no hay un sorteo'),
       h('p', { class: 'hint' }, 'Crea el sorteo con su valor por número y ábrelo para que los clientes puedan elegir sus números en la web.'),
       h('div', { class: 'actions' }, btn('Crear el primer sorteo', () => go('#numeros/sorteo/nuevo'), 'primary'), data?.teamNumbers ? btn('WhatsApp del equipo', () => go('#numeros/whatsapp')) : null));
+  }
+
+  /** Elimina un sorteo de prueba. Pide escribir su nombre; el servidor rechaza los que tienen pagos o ya se finalizaron. */
+  function deleteDraw() {
+    const d = data!.draw!;
+    const n = data!.reservations.length;
+    const typed = prompt(
+      `Vas a ELIMINAR "${d.name}".\n\nSe borrarán sus 100 números, ${n} ${n === 1 ? 'reserva' : 'reservas'} y su historial. Esto no se puede deshacer. ` +
+      `Solo es posible si nunca tuvo pagos.\n\nPara confirmar, escribe el nombre exacto del sorteo:`, '');
+    if (typed === null) return;
+    if (typed.trim() !== d.name) { say('El nombre no coincide. No se eliminó nada.', false); return; }
+    void run(() => act('delete_draw'), `Sorteo "${d.name}" eliminado.`, () => go('#numeros'));
   }
 
   const setStatus = (label: string, status: 'open' | 'closed', ok: string, ask?: string, primary = false) =>
@@ -625,6 +649,7 @@ function build(kit: Kit) {
     if (finished) acts.push(btn('Ver ganadores', () => winnersDialog(), 'primary'), btn('Publicar en la web', publishToWeb), btn('Corregir resultado', () => finishDialog(true)));
     else acts.push(btn('Editar sorteo', () => go('#numeros/sorteo/editar')));
     acts.push(btn('Nuevo sorteo', () => go('#numeros/sorteo/nuevo')));
+    if (!finished) acts.push(btn('Eliminar sorteo', () => deleteDraw(), 'danger'));
     if (data!.teamNumbers) acts.push(btn('WhatsApp del equipo', () => go('#numeros/whatsapp')));
     if (d.status === 'open') acts.push(link('Ver en la web ↗', '/#numeros'));
     acts.push(btn('Actualizar', () => void refresh().then(() => say('Actualizado.')).catch((e) => say(e.message, false))));
@@ -654,16 +679,24 @@ function build(kit: Kit) {
     const t = (id: typeof tab, label: string, hash: string) => h('button', { type: 'button', class: `adm-tab${tab === id ? ' on' : ''}`, 'aria-current': tab === id ? 'page' : null, onclick: () => go(hash) }, label);
     const pending = new Set(data!.numbers.filter((n) => n.status === 'reserved' && n.reservation_id).map((n) => n.reservation_id)).size;
     return h('div', { class: 'adm-tabs', role: 'navigation' },
-      t('tablero', 'Tablero', '#numeros'),
+      t('tablero', 'Tablero', '#numeros/tablero'),
       t('reservas', pending ? `Reservas · ${pending} por cobrar` : 'Reservas', '#numeros/reservas'),
-      t('sorteos', 'Sorteos', '#numeros/sorteos'),
       t('historial', 'Movimientos', '#numeros/historial'));
   }
 
   function paint() {
     if (!content || !content.isConnected) return;
     if (!data?.draw) { content.replaceChildren(emptyState()); return; }
-    const body = tab === 'reservas' ? reservationsTab() : tab === 'historial' ? historyTab() : tab === 'sorteos' ? drawsTab() : boardTab();
+    const warn = data.migrated ? null : h('div', { class: 'adm-err' }, 'Falta ejecutar la migración 0003 en Supabase (SQL Editor). Mientras tanto no se puede finalizar sorteos ni ver los ganadores y las estadísticas.');
+    if (tab === 'lista') {
+      content.replaceChildren(...[warn, h('div', { class: 'card' },
+        h('h2', { style: 'margin-bottom:2px' }, 'Sorteos'),
+        h('p', { class: 'hint' }, 'Elige un sorteo para ver su tablero, sus reservas y sus cobros.'),
+        h('div', { class: 'actions wrap' }, btn('Nuevo sorteo', () => go('#numeros/sorteo/nuevo'), 'primary'), data.teamNumbers ? btn('WhatsApp del equipo', () => go('#numeros/whatsapp')) : null, btn('Actualizar', () => void refresh().then(() => say('Actualizado.')).catch((e) => say(e.message, false)))),
+        ...drawsList())].filter(Boolean) as Node[]);
+      return;
+    }
+    const body = tab === 'reservas' ? reservationsTab() : tab === 'historial' ? historyTab() : boardTab();
     const banner = data.migrated ? null : h('div', { class: 'adm-err' }, 'Falta ejecutar la migración 0003 en Supabase (SQL Editor). Mientras tanto no se puede finalizar sorteos ni ver los ganadores y las estadísticas.');
     content.replaceChildren(...[banner, headerCard(), statsRow(), tabsBar(), h('div', { class: 'card adm-body' }, body)].filter(Boolean) as Node[]);
   }
@@ -732,7 +765,7 @@ function build(kit: Kit) {
           const r = await api('/api/admin/numeros', { action: 'save_draw', ...body });
           drawId = r.id;
           say('Sorteo guardado.');
-          go('#numeros');
+          go('#numeros/tablero');
         }, '#numeros', 'Guardar sorteo')));
     };
     if (editing) render(data!.draw!); else render({});
@@ -765,7 +798,7 @@ function build(kit: Kit) {
         if (!data) { try { await load(); } catch { /* el formulario de "nuevo" no lo necesita */ } }
         return drawFormView(b);
       }
-      tab = a === 'reservas' ? 'reservas' : a === 'historial' ? 'historial' : a === 'sorteos' ? 'sorteos' : 'tablero';
+      tab = a === 'tablero' ? 'tablero' : a === 'reservas' ? 'reservas' : a === 'historial' ? 'historial' : 'lista'; // sin más: la lista de sorteos
       content = h('div', {}, h('p', { class: 'hint' }, 'Cargando…'));
       load().then(paint).catch((e: Error) => content?.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'No se pudo cargar'), h('p', { class: 'hint' }, e.message))));
       // Reservas nuevas desde la web aparecen solas, sin tocar nada.
@@ -774,7 +807,7 @@ function build(kit: Kit) {
         if (document.hidden || document.querySelector('dialog[open]') || document.activeElement?.matches('input, select, textarea')) return;
         void load().then(paint).catch(() => {});
       }, 15_000);
-      return [kit.back('#'), content];
+      return [tab === 'lista' ? kit.back('#') : kit.back('#numeros', '← Todos los sorteos'), content];
     },
   };
 }

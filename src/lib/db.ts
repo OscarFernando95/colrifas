@@ -41,6 +41,8 @@ const ERRORS: Record<string, [number, string]> = {
   reservation_not_found: [404, 'No se encontró la reserva.'],
   invalid_lottery_number: [400, 'El resultado de la lotería son 4 cifras, por ejemplo 4719.'],
   draw_not_started: [409, 'Un sorteo en borrador no se puede finalizar. Ábrelo primero.'],
+  draw_finished: [409, 'Un sorteo finalizado no se puede eliminar: es parte del historial.'],
+  draw_has_payments: [409, 'Este sorteo tiene pagos registrados (aunque se hayan liberado), así que no se puede eliminar.'],
 };
 
 /** La migración 0003 todavía no se ejecutó en Supabase (la función o la columna no existen). */

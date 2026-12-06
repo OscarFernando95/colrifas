@@ -181,6 +181,14 @@ export const POST: APIRoute = async ({ request, cookies }) => {
       if (!/^\d{4}$/.test(number)) return fail('El resultado de la lotería son 4 cifras, por ejemplo 4719.');
       return await rpc('admin_finish_draw', { p_draw: draw, p_number: number, p_release_unpaid: b.releaseUnpaid === true, p_actor: actor });
     }
+    if (action === 'delete_draw') {
+      try {
+        return await rpc('admin_delete_draw', { p_draw: draw, p_actor: actor });
+      } catch (e) {
+        if (needsMigration(e as { message?: string; code?: string })) return fail('Falta ejecutar la migración 0006 en Supabase (SQL Editor) para poder eliminar sorteos.', 409, 'needs_migration');
+        throw e;
+      }
+    }
     if (action === 'assign') {
       const contact = normalize(typeof b.contact === 'string' ? b.contact : '');
       const bad = contactError(contact);
