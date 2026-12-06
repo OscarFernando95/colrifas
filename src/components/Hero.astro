@@ -15,7 +15,7 @@ import modelo from '../assets/modelo-colrifas.jpg';
       <!-- Solo aparece cuando hay un sorteo abierto (lo activa scripts/numeros.ts) -->
       <a class="pick" href="#numeros" data-numeros-cta hidden>
         <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
-        Elige tus números
+        <span data-cta-label>Elige tus números</span>
         <span aria-hidden="true">→</span>
       </a>
     </div>
@@ -78,9 +78,9 @@ import modelo from '../assets/modelo-colrifas.jpg';
   .pick .dots { display: inline-flex; }
   .pick .dots i { width: 18px; height: 18px; border-radius: 50%; margin-left: -6px; background: radial-gradient(circle at 32% 26%, #fff6d2 0%, #ebc860 32%, #a87f1d 80%); box-shadow: 0 0 0 2px #0f1013; }
   .pick .dots i:first-child { margin-left: 0; }
-  .pick > span:last-child { color: var(--gold); transition: transform 0.2s var(--ease-out); }
+  .pick > span[aria-hidden='true']:last-child { color: var(--gold); transition: transform 0.2s var(--ease-out); }
   .pick:active { transform: scale(0.97); }
-  @media (hover: hover) { .pick:hover { background: rgba(229, 193, 88, 0.16); border-color: var(--gold); } .pick:hover > span:last-child { transform: translateX(4px); } }
+  @media (hover: hover) { .pick:hover { background: rgba(229, 193, 88, 0.16); border-color: var(--gold); } .pick:hover > span[aria-hidden='true']:last-child { transform: translateX(4px); } }
   @keyframes pick-in { from { opacity: 0; transform: translateY(10px); } }
 
   /* La presentadora detrás de la mesa del sorteo */

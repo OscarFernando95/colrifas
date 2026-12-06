@@ -56,18 +56,60 @@ export function dbError(e: { message?: string; details?: string } | null | undef
   return { status: 500, error: 'No se pudo completar. Inténtalo de nuevo en un momento.', code: 'unknown' };
 }
 
-/** El sorteo abierto (por ahora solo puede haber uno). Si ya pasó su hora de cierre automático, no se ofrece. */
-export async function openDraw() {
-  const cols = 'id,name,draw_date,price_per_number,prize_last2,prize_first2,prize_middle2,hold_minutes,reservation_hours,max_numbers_per_reservation';
-  const pick = (c: string) => db().from('draws').select(c).eq('status', 'open').limit(1).maybeSingle();
-  // De lo más completo a lo básico: si una migración aún no se ejecutó, se sigue sin esa parte.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let res = (await pick(cols + ',closes_at,team_numbers(phone)')) as { data: any; error: any };
-  if (res.error && /team_number/.test(res.error.message ?? '')) res = (await pick(cols + ',closes_at')) as typeof res;
-  if (res.error && /closes_at/.test(res.error.message ?? '')) res = (await pick(cols)) as typeof res;
-  const { data, error } = res;
-  if (error) throw error;
-  if (data?.closes_at && Date.parse(data.closes_at) <= Date.now()) return null;
-  if (!data) return null;
-  return { ...data, teamPhone: (data.team_numbers?.phone ?? null) as string | null };
+/** Un sorteo como lo ve el público (sin datos de nadie). */
+export interface PublicDraw {
+  id: string; name: string; date: string; price: number;
+  prizes: { last2: string; first2: string; middle2: string };
+  holdMinutes: number; reservationHours: number; maxNumbers: number;
+  closesAt: string | null; teamPhone: string | null;
+  /** true: se puede elegir números. false: la venta está cerrada pero el sorteo sigue en curso. */
+  saleOpen: boolean;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Row = Record<string, any>;
+
+/** Lee sorteos de lo más completo a lo básico: si una migración aún no se ejecutó, se sigue sin esa parte. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function fetchDraws(filter: (q: any) => any): Promise<Row[]> {
+  const base = 'id,name,draw_date,price_per_number,prize_last2,prize_first2,prize_middle2,hold_minutes,reservation_hours,max_numbers_per_reservation,status';
+  let last: unknown = null;
+  for (const cols of [`${base},closes_at,team_numbers(phone)`, `${base},closes_at`, base]) {
+    const { data, error } = await filter(db().from('draws').select(cols));
+    if (!error) return (data ?? []) as Row[];
+    last = error;
+    if (!/closes_at|team_number/.test((error as { message?: string }).message ?? '')) break;
+  }
+  throw last;
+}
+
+const toPublic = (r: Row): PublicDraw => ({
+  id: r.id, name: r.name, date: r.draw_date, price: r.price_per_number,
+  prizes: { last2: r.prize_last2 ?? '', first2: r.prize_first2 ?? '', middle2: r.prize_middle2 ?? '' },
+  holdMinutes: r.hold_minutes, reservationHours: r.reservation_hours, maxNumbers: r.max_numbers_per_reservation,
+  closesAt: r.closes_at ?? null, teamPhone: r.team_numbers?.phone ?? null,
+  // Abierto en la base de datos y sin haber pasado su hora de cierre automático.
+  saleOpen: r.status === 'open' && !(r.closes_at && Date.parse(r.closes_at) <= Date.now()),
+});
+
+/** Los sorteos que el público ve: con la venta abierta o cerrada (en curso). Borradores y finalizados no. */
+export async function publicDraws(): Promise<PublicDraw[]> {
+  const rows = await fetchDraws((q) => q.in('status', ['open', 'closed']).order('draw_date', { ascending: true }).order('created_at', { ascending: true }));
+  return rows.map(toPublic);
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * El sorteo en el que el visitante quiere elegir o reservar, solo si tiene la venta abierta.
+ * Sin id (navegadores que aún tienen la versión anterior de la página) se usa el único abierto, si hay uno solo.
+ */
+export async function saleDraw(id?: unknown): Promise<PublicDraw | null> {
+  if (typeof id === 'string' && UUID.test(id)) {
+    const [row] = await fetchDraws((q) => q.eq('id', id).eq('status', 'open'));
+    const d = row ? toPublic(row) : null;
+    return d?.saleOpen ? d : null;
+  }
+  const open = (await publicDraws()).filter((d) => d.saleOpen);
+  return open.length === 1 ? open[0] : null;
 }

@@ -17,9 +17,9 @@ const cells = Array.from({ length: 100 }, (_, i) => i);
 >
   <div class="container">
     <div class="head">
-      <span class="badge">Sorteo abierto</span>
-      <h2 id="numeros-title" class="h2">Elige tus números.</h2>
-      <p class="lead">Toca los que quieras. Se te guardan unos minutos mientras terminas y luego te escribimos por WhatsApp para el pago.</p>
+      <span class="badge" data-n-badge>Sorteo abierto</span>
+      <h2 id="numeros-title" class="h2" data-n-title>Elige tus números.</h2>
+      <p class="lead" data-n-lead>Toca los que quieras. Se te guardan unos minutos mientras terminas y luego te escribimos por WhatsApp para el pago.</p>
       <ul class="facts" aria-label="Datos del sorteo">
         <li class="fact"><span>Sorteo</span><b data-n-date></b></li>
         <li class="fact"><span>Cada número</span><b data-n-price></b></li>
@@ -28,12 +28,15 @@ const cells = Array.from({ length: 100 }, (_, i) => i);
       <ul class="prizes" data-n-prizes aria-label="Premios"></ul>
     </div>
 
+    <div class="draws" data-n-draws role="group" aria-label="Sorteos" hidden></div>
+
     <div class="layout">
       <div class="board clay">
         <ul class="legend" aria-hidden="true">
-          <li><i class="sw sw-free"></i>Disponible</li>
-          <li><i class="sw sw-mine"></i>Tu selección</li>
-          <li><i class="sw sw-wait"></i>En proceso</li>
+          <li data-leg="open"><i class="sw sw-free"></i>Disponible</li>
+          <li data-leg="open"><i class="sw sw-mine"></i>Tu selección</li>
+          <li data-leg="open"><i class="sw sw-wait"></i>En proceso</li>
+          <li data-leg="closed" hidden><i class="sw sw-free"></i>Sin vender</li>
           <li><i class="sw sw-taken"></i>Ocupado</li>
         </ul>
         <div class="grid" role="group" aria-label="Números del 00 al 99" data-n-grid>
@@ -68,6 +71,19 @@ const cells = Array.from({ length: 100 }, (_, i) => i);
           <span class="lbl">Continuar</span>
         </button>
         <p class="btn-micro">No pagas aquí. Te escribimos por WhatsApp con el paso a paso.</p>
+      </aside>
+
+      <!-- Venta cerrada: el tablero se sigue viendo, pero ya no se puede elegir -->
+      <aside class="closed clay" data-n-closed aria-label="Venta cerrada" hidden>
+        <span class="lock" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2.4" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></svg></span>
+        <h3>Venta cerrada</h3>
+        <p data-n-closed-text></p>
+        <p class="closed-date" data-n-closed-date></p>
+        <a class="btn-gold go" data-n-group href="#" target="_blank" rel="noopener noreferrer">
+          <svg aria-hidden="true"><use href="#i-wa"></use></svg>
+          <span class="lbl">Seguir el sorteo en el grupo</span>
+        </a>
+        <p class="btn-micro">Ahí publicamos el resultado y los ganadores.</p>
       </aside>
     </div>
   </div>
@@ -191,6 +207,26 @@ const cells = Array.from({ length: 100 }, (_, i) => i);
   .prizes :global(li) { font-size: 0.82rem; color: var(--gold-text); background: rgba(229, 193, 88, 0.2); padding: 4px 12px; border-radius: 99px; }
   .prizes :global(li) :global(strong) { font-family: var(--font-display); letter-spacing: 0.01em; margin-left: 4px; color: var(--ink); }
 
+  /* ---------- Selector de sorteos (si hay más de uno) ---------- */
+  .draws { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 clamp(18px, 3vw, 26px); }
+  .draws[hidden] { display: none; }
+  .draws :global(button) {
+    display: grid; gap: 1px; text-align: left; min-height: 56px; padding: 9px 18px; border-radius: 18px; cursor: pointer; border: 1.5px solid var(--glass-border);
+    background: var(--glass-bg); color: var(--ink); -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3);
+    transition: border-color 0.2s, background-color 0.2s, transform 0.15s var(--ease-out);
+  }
+  .draws :global(button b) { font-family: var(--font-display); font-size: 1rem; line-height: 1.2; }
+  .draws :global(button small) { font-size: 0.8rem; color: var(--muted); }
+  .draws :global(button[aria-pressed='true']) { border-color: var(--gold-deep); background: rgba(229, 193, 88, 0.22); box-shadow: 0 0 0 3px rgba(229, 193, 88, 0.18); }
+  .draws :global(button:active) { transform: scale(0.97); }
+  @media (hover: hover) { .draws :global(button:hover) { border-color: var(--gold-deep); } }
+  /* En el celular, una sola fila que se desliza: no empuja el tablero hacia abajo */
+  @media (max-width: 640px) {
+    .draws { flex-wrap: nowrap; overflow-x: auto; margin-inline: calc(-1 * var(--pad)); padding: 4px var(--pad) 8px; scroll-snap-type: x proximity; scrollbar-width: none; }
+    .draws::-webkit-scrollbar { display: none; }
+    .draws :global(button) { flex: 0 0 auto; scroll-snap-align: start; }
+  }
+
   /* ---------- Distribución ---------- */
   .layout { display: grid; gap: 22px; }
   @media (min-width: 960px) { .layout { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; gap: 28px; } }
@@ -198,6 +234,7 @@ const cells = Array.from({ length: 100 }, (_, i) => i);
   .board { padding: clamp(16px, 3vw, 28px); }
   .legend { list-style: none; margin: 0 0 clamp(14px, 2vw, 20px); padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 0.82rem; color: var(--muted); }
   .legend li { display: inline-flex; align-items: center; gap: 8px; }
+  .legend li[hidden] { display: none; }
   .sw { width: 16px; height: 16px; border-radius: 6px; display: inline-block; }
   .sw-free { background: var(--tile-bg); box-shadow: var(--tile-shadow); }
   .sw-mine { background: linear-gradient(160deg, var(--gold-light), var(--gold) 50%, var(--gold-deep)); }
@@ -232,6 +269,25 @@ const cells = Array.from({ length: 100 }, (_, i) => i);
     .tile[data-s='available']:hover { transform: translateY(-3px); box-shadow: var(--tile-shadow-hover); }
     .tile[data-s='mine']:hover { filter: brightness(1.06); }
   }
+
+  /* ---------- Venta cerrada ---------- */
+  .closed { padding: 24px; display: grid; gap: 14px; align-content: start; }
+  .closed[hidden] { display: none; }
+  .closed h3 { font-size: 1.4rem; font-weight: 600; }
+  .closed p { color: var(--muted); font-size: 0.97rem; }
+  .closed .closed-date { font-size: 0.88rem; }
+  .closed .btn-micro { text-align: center; }
+  .lock { width: 52px; height: 52px; border-radius: 17px; display: grid; place-items: center; background: linear-gradient(160deg, var(--gold-light), var(--gold) 55%, var(--gold-deep)); box-shadow: 0 10px 20px -8px rgba(204, 164, 59, 0.7), inset 2px 2px 5px rgba(255, 246, 210, 0.7), inset -3px -3px 7px rgba(125, 95, 23, 0.35); }
+  .lock svg { width: 26px; height: 26px; stroke: #16161a; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  @media (min-width: 960px) { .closed { position: sticky; top: calc(var(--header-h) + 24px); } }
+  @media (max-width: 959px) { .closed { order: -1; } }
+  .numeros.is-closed .summary, .numeros.is-closed .bar { display: none; }
+  .numeros.is-closed .badge { background: rgba(22, 22, 26, 0.12); color: var(--ink); }
+  :global(:root[data-theme='dark']) .numeros.is-closed .badge { background: rgba(255, 255, 255, 0.14); }
+  .numeros.is-closed .tile { cursor: default; }
+  .numeros.is-closed .tile[data-s='idle'] { opacity: 0.78; }
+  .tile[data-s='idle']:active { transform: none; }
+  @media (hover: hover) { .numeros.is-closed .tile:hover { transform: none; box-shadow: var(--tile-shadow); } }
 
   /* ---------- Resumen ---------- */
   .summary { padding: 24px; display: grid; gap: 16px; align-content: start; }

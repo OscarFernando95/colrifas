@@ -108,13 +108,14 @@ function build(kit: Kit) {
   }
 
   /* ---------- Diálogos ---------- */
-  function dialog(build: (close: () => void, render: () => void) => Node[], wide = false) {
+  function dialog(build: (close: () => void, render: () => void) => Node[], wide = false, onClose?: () => void) {
     const dlg = h('dialog', { class: `adm-dlg${wide ? ' wide' : ''}` }) as HTMLDialogElement;
     const render = () => dlg.replaceChildren(
       h('button', { class: 'adm-x', type: 'button', 'aria-label': 'Cerrar', onclick: () => dlg.close() }, '×'),
       ...build(() => dlg.close(), render).filter(Boolean), // un hueco (null) no debe pintarse como la palabra "null"
     );
-    dlg.addEventListener('close', () => { dlg.remove(); void load().then(paint).catch(() => {}); });
+    // onClose se llama enseguida (con lo que ya se cargó al editar) y otra vez al terminar de refrescar: así no hay parpadeo.
+    dlg.addEventListener('close', () => { dlg.remove(); onClose?.(); void load().then(paint).catch(() => {}).finally(() => onClose?.()); });
     dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
     document.body.append(dlg);
     render();
@@ -560,8 +561,9 @@ function build(kit: Kit) {
     return t ? `Las reservas llegan a: ${t.label} · ${phoneText(t.phone)}` : 'Este sorteo no tiene WhatsApp elegido: edítalo y escoge uno.';
   };
 
-  /* ---------- Vista: números de WhatsApp del equipo ---------- */
-  function numbersView() {
+  /* ---------- Números de WhatsApp del equipo ---------- */
+  /** Lista editable de los WhatsApp del equipo. Se usa en su propia página y dentro de una ventana al crear un sorteo. */
+  function teamNumbersPanel(withTitle: boolean) {
     const wrap = h('div');
     const render = () => {
       const row = (t?: TeamNumber) => {
@@ -579,11 +581,25 @@ function build(kit: Kit) {
       };
       const list = data?.teamNumbers;
       wrap.replaceChildren(...(list
-        ? [h('h2', {}, 'WhatsApp del equipo'), h('p', { class: 'hint' }, 'A estos números pueden llegar las reservas hechas en la web. En cada sorteo se elige uno.'), ...list.map((t) => row(t)), row()]
+        ? [...(withTitle ? [h('h2', {}, 'WhatsApp del equipo'), h('p', { class: 'hint' }, 'A estos números pueden llegar las reservas hechas en la web. En cada sorteo se elige uno.')] : []), ...list.map((t) => row(t)), row()]
         : [h('p', { class: 'adm-err' }, 'Falta ejecutar la migración 0004 en Supabase (SQL Editor).')]));
     };
     render();
-    return [kit.back('#numeros', '← Volver a números y reservas'), wrap];
+    return wrap;
+  }
+
+  function numbersView() {
+    return [kit.back('#numeros', '← Volver a números y reservas'), teamNumbersPanel(true)];
+  }
+
+  /** Ventana para administrar los números sin salir del formulario del sorteo (no se pierde lo ya escrito). */
+  function numbersDialog(onClose: () => void) {
+    dialog((close) => [
+      h('h2', {}, 'WhatsApp del equipo'),
+      h('p', { class: 'hint' }, 'Agrega, cambia o elimina números. Al cerrar, vuelves al sorteo con todo lo que ya escribiste.'),
+      teamNumbersPanel(false),
+      h('div', { class: 'actions' }, btn('Listo', close, 'primary')),
+    ], true, onClose);
   }
 
   function headerCard() {
@@ -669,8 +685,17 @@ function build(kit: Kit) {
       const max = inp(d.max_numbers_per_reservation ?? 10, { inputMode: 'numeric' });
       const unpaid = inp(d.max_unpaid_per_contact ?? 20, { inputMode: 'numeric' });
       const showCloses = data?.migrated !== false;
-      const numbers = data?.teamNumbers ?? null;
-      const team = numbers ? h('select', {}, h('option', { value: '' }, 'Elige un número…'), numbers.map((t) => h('option', { value: t.id, selected: t.id === d.team_number_id }, `${t.label} · ${phoneText(t.phone)}`))) : null;
+      const teamOptions = (chosen: string) => [h('option', { value: '' }, 'Elige un número…'), ...(data?.teamNumbers ?? []).map((t) => h('option', { value: t.id, selected: t.id === chosen }, `${t.label} · ${phoneText(t.phone)}`))];
+      const team = data?.teamNumbers ? h('select', {}, ...teamOptions(d.team_number_id ?? '')) : null;
+      // Administrar los números en una ventana: lo ya escrito en el formulario no se pierde.
+      // Al cerrarla se actualizan las opciones y, si se agregó un número nuevo, queda elegido.
+      const manageNumbers = () => {
+        const before = new Set((data?.teamNumbers ?? []).map((t) => t.id)), chosen = team!.value;
+        numbersDialog(() => {
+          const added = (data?.teamNumbers ?? []).find((t) => !before.has(t.id));
+          team!.replaceChildren(...teamOptions(added?.id ?? chosen));
+        });
+      };
       // Hora de Colombia (UTC-5, sin horario de verano) <-> el campo datetime-local
       const toLocal = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('sv-SE', { timeZone: 'America/Bogota' }).replace(' ', 'T').slice(0, 16) : '');
       const closes = inp(toLocal(d.closes_at), { type: 'datetime-local' });
@@ -683,7 +708,7 @@ function build(kit: Kit) {
         showCloses ? h('label', {}, 'Cierre automático de la venta (opcional, hora de Colombia)', closes) : null,
         showCloses ? h('p', { class: 'hint', style: 'margin-top:-6px' }, 'A esa hora la venta se cierra sola y la web deja de ofrecer el sorteo. Déjalo vacío para cerrarla tú.') : null,
         team ? h('label', {}, 'WhatsApp que recibe las reservas de la web', team) : null,
-        team ? h('div', { class: 'actions', style: 'margin:-4px 0 12px' }, btn('Administrar números', () => go('#numeros/whatsapp'), 'small')) : null,
+        team ? h('div', { class: 'actions', style: 'margin:-4px 0 12px' }, btn('Administrar números', manageNumbers, 'small')) : null,
         h('h3', {}, 'Premios'),
         h('p', { class: 'hint' }, 'Deja vacío el que no se juegue.'),
         h('div', { class: 'row' }, h('label', {}, 'Dos últimas cifras', p1), h('label', {}, 'Dos primeras cifras', p2)),
@@ -723,7 +748,8 @@ function build(kit: Kit) {
         if (!data?.draw) return 'Sin sorteo creado';
         const owed = data.numbers.filter((n) => n.status === 'reserved').length;
         const collected = data.numbers.reduce((s, n) => s + n.paid_amount, 0);
-        return `${data.draw.name} · ${owed} por cobrar · ${peso(collected)} recaudado`;
+        const open = data.draws.filter((d) => d.status === 'open').length;
+        return `${data.draw.name} · ${owed} por cobrar · ${peso(collected)} recaudado${open > 1 ? ` · ${open} sorteos abiertos` : ''}`;
       } catch (e) { return (e as Error).message; }
     },
 

@@ -11,8 +11,10 @@ interface Cell { state: State; mine: boolean; until: number | null }
 interface DrawInfo {
   id: string; name: string; date: string; price: number;
   prizes: Record<PrizeKey, string>; holdMinutes: number; reservationHours: number; maxNumbers: number; closesAt: string | null; teamPhone: string | null;
+  /** true: se puede elegir números. false: venta cerrada, el sorteo sigue en curso. */
+  saleOpen: boolean;
 }
-interface Reservation { code: string; numbers: number[]; total: number; expiresAt: string; name: string; contact: string; teamPhone: string | null }
+interface Reservation { code: string; numbers: number[]; total: number; expiresAt: string; name: string; contact: string; teamPhone: string | null; drawName: string; drawDate: string }
 
 const root = document.querySelector<HTMLElement>('[data-numeros]');
 if (root) init(root);
@@ -20,6 +22,8 @@ if (root) init(root);
 const pad = (n: number) => String(n).padStart(2, '0');
 const peso = (n: number) => `$${n.toLocaleString('es-CO')}`;
 const list = (nums: number[]) => nums.map(pad).join(', ');
+const shortDate = (iso: string) => new Intl.DateTimeFormat('es-CO', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${iso}T00:00:00Z`));
+const LEAD_OPEN = 'Toca los que quieras. Se te guardan unos minutos mientras terminas y luego te escribimos por WhatsApp para el pago.';
 
 let memToken = '';
 function visitorToken(): string {
@@ -49,7 +53,13 @@ function init(root: HTMLElement) {
   const token = visitorToken();
   const ctaLinks = document.querySelectorAll<HTMLElement>('[data-numeros-cta]');
 
+  const badgeEl = q('[data-n-badge]'), titleEl = q('[data-n-title]'), leadEl = q('[data-n-lead]');
+  const closedEl = q('[data-n-closed]'), drawsEl = q('[data-n-draws]');
+  q<HTMLAnchorElement>('[data-n-group]').href = root.dataset.group ?? '#';
+  const ctaLabels = document.querySelectorAll<HTMLElement>('[data-cta-label]');
+
   let draw: DrawInfo | null = null;
+  let draws: DrawInfo[] = []; // todos los sorteos visibles (con venta abierta o cerrada)
   const cells: Cell[] = Array.from({ length: 100 }, () => ({ state: 'available', mine: false, until: null }));
   let selected = new Set<number>();
   let offset = 0; // hora del servidor − hora de este equipo
@@ -66,13 +76,40 @@ function init(root: HTMLElement) {
   };
 
   /* ---------- Mostrar / ocultar la sección según haya sorteo abierto ---------- */
+  /** Textos y aspecto según el sorteo esté vendiendo o con la venta cerrada. */
+  function setMode(d: DrawInfo) {
+    const open = d.saleOpen;
+    root!.classList.toggle('is-closed', !open);
+    badgeEl.textContent = open ? 'Sorteo abierto' : 'Venta cerrada';
+    titleEl.textContent = open ? 'Elige tus números.' : 'Sorteo en curso.';
+    leadEl.textContent = open
+      ? (draws.length > 1 ? 'Hay varios sorteos abiertos: escoge uno y toca los números que quieras. Se te guardan unos minutos mientras terminas y luego te escribimos por WhatsApp para el pago.' : LEAD_OPEN)
+      : 'Ya no se pueden elegir números, pero el sorteo sigue en pie. Mira cómo va el tablero y espera el resultado.';
+    closedEl.hidden = open;
+    root!.querySelectorAll<HTMLElement>('[data-leg="open"]').forEach((li) => (li.hidden = !open));
+    root!.querySelectorAll<HTMLElement>('[data-leg="closed"]').forEach((li) => (li.hidden = open));
+    q('[data-n-closed-text]').textContent = `El sorteo del ${fmtDate(d.date)} sigue en curso. Los números ocupados ya tienen dueño; el resultado se publicará aquí y en el grupo de WhatsApp.`;
+    const passed = d.closesAt && Date.parse(d.closesAt) <= Date.now() + offset;
+    q('[data-n-closed-date]').textContent = !open && passed
+      ? `La venta cerró el ${new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' }).format(new Date(d.closesAt!))}.`
+      : '';
+    // El botón del inicio: si ningún sorteo vende ahora, ya no invita a "elegir".
+    const anyOpen = draws.some((x) => x.saleOpen);
+    ctaLabels.forEach((el) => (el.textContent = anyOpen ? 'Elige tus números' : 'Ver el sorteo en curso'));
+  }
+
+  let drawSig = '';
   function setDrawInfo(d: DrawInfo) {
+    const sig = JSON.stringify([d, draws.map((x) => [x.id, x.saleOpen])]);
+    if (sig === drawSig) return;
+    drawSig = sig;
+    setMode(d);
     q('[data-n-date]').textContent = fmtDate(d.date);
     q('[data-n-price]').textContent = peso(d.price);
     q('[data-n-max]').textContent = String(d.maxNumbers);
     // Hora de cierre automático (si el equipo definió una)
     const closes = q('[data-n-closes-wrap]');
-    closes.hidden = !d.closesAt;
+    closes.hidden = !d.closesAt || !d.saleOpen;
     if (d.closesAt) {
       q('[data-n-closes]').textContent = new Intl.DateTimeFormat('es-CO', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' }).format(new Date(d.closesAt));
     }
@@ -109,15 +146,62 @@ function init(root: HTMLElement) {
     requestAnimationFrame(() => { try { ScrollTrigger.refresh(); } catch { /* sin movimiento */ } });
   }
 
+  /* ---------- Selector de sorteos (solo si hay más de uno) ---------- */
+  let tabsSig = '';
+  function renderDrawTabs() {
+    const sig = draws.map((d) => `${d.id}|${d.name}|${d.saleOpen}|${d.price}|${d.id === draw?.id}`).join(';');
+    if (sig === tabsSig) return;
+    tabsSig = sig;
+    drawsEl.hidden = draws.length < 2;
+    drawsEl.replaceChildren(...draws.map((d) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.id = d.id;
+      b.setAttribute('aria-pressed', String(d.id === draw?.id));
+      const name = document.createElement('b');
+      name.textContent = d.name;
+      const sub = document.createElement('small');
+      sub.textContent = `${shortDate(d.date)} · ${d.saleOpen ? `${peso(d.price)} por número` : 'Venta cerrada'}`;
+      b.append(name, sub);
+      return b;
+    }));
+  }
+  drawsEl.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-id]');
+    if (b) chooseDraw(b.dataset.id!);
+  });
+  /** Vacía la selección y lo pendiente de enviar. `chipKey` se invalida para que el resumen vuelva a dibujarse vacío. */
+  function resetSelection() {
+    clearTimeout(syncTimer);
+    dirty = false;
+    selected = new Set();
+    chipKey = '\u0000';
+  }
+  function chooseDraw(id: string) {
+    const next = draws.find((d) => d.id === id);
+    if (!next || !draw || next.id === draw.id || modal.open) return;
+    // Al irse de un sorteo se sueltan los números que tenía retenidos ahí.
+    if (draw.saleOpen && selected.size) void post('/api/numeros/retener', { draw: draw.id, token, numbers: [] });
+    resetSelection();
+    draw = next;
+    for (let n = 0; n < 100; n++) cells[n] = { state: 'available', mine: false, until: null };
+    root!.classList.add('is-switching');
+    setDrawInfo(next);
+    renderDrawTabs();
+    render();
+    void load();
+  }
+
   /* ---------- Pintar ---------- */
-  type Kind = 'available' | 'mine' | 'pending' | 'taken';
+  type Kind = 'available' | 'mine' | 'pending' | 'taken' | 'idle';
   const kindOf = (n: number): Kind => {
+    if (draw && !draw.saleOpen) { const c = cells[n]; return c.state === 'reserved' || c.state === 'paid' ? 'taken' : 'idle'; }
     if (selected.has(n)) return 'mine';
     const c = cells[n];
     if (c.state === 'available' || c.mine) return 'available';
     return c.state === 'held' ? 'pending' : 'taken';
   };
-  const LABEL: Record<Kind, string> = { available: 'disponible', mine: 'elegido por ti', pending: 'lo está eligiendo otra persona', taken: 'no disponible' };
+  const LABEL: Record<Kind, string> = { available: 'disponible', mine: 'elegido por ti', pending: 'lo está eligiendo otra persona', taken: 'no disponible', idle: 'sin vender' };
   let chipKey = '';
 
   function render() {
@@ -127,7 +211,7 @@ function init(root: HTMLElement) {
         t.dataset.s = k;
         t.setAttribute('aria-pressed', String(k === 'mine'));
         t.setAttribute('aria-label', `Número ${pad(n)}, ${LABEL[k]}`);
-        if (k === 'pending' || k === 'taken') t.setAttribute('aria-disabled', 'true'); else t.removeAttribute('aria-disabled');
+        if (k === 'pending' || k === 'taken' || k === 'idle') t.setAttribute('aria-disabled', 'true'); else t.removeAttribute('aria-disabled');
       }
     });
 
@@ -161,7 +245,7 @@ function init(root: HTMLElement) {
   }
 
   function updateBar() {
-    const on = selected.size > 0 && inView && !modal.open;
+    const on = selected.size > 0 && inView && !modal.open && !!draw?.saleOpen;
     bar.classList.toggle('is-on', on);
     bar.setAttribute('aria-hidden', String(!on));
     continueBtns[1].tabIndex = on ? 0 : -1;
@@ -195,7 +279,7 @@ function init(root: HTMLElement) {
     if (loading) { loadQueued = true; return loading; }
     loading = (async () => {
       try {
-        const res = await fetch('/api/numeros', { headers: { 'x-token': token }, cache: 'no-store' });
+        const res = await fetch(`/api/numeros${draw ? `?draw=${draw.id}` : ''}`, { headers: { 'x-token': token }, cache: 'no-store' });
         if (!res.ok) return;
         apply(await res.json());
       } catch { /* sin conexión: se conserva lo último que se vio */ }
@@ -206,17 +290,31 @@ function init(root: HTMLElement) {
     return loading;
   }
 
-  function apply(data: { now: string; draw: DrawInfo | null; numbers: { n: number; state: State; mine: boolean; heldUntil: string | null }[] }) {
+  function apply(data: { now: string; draw: DrawInfo | null; draws?: DrawInfo[]; numbers: { n: number; state: State; mine: boolean; heldUntil: string | null }[] }) {
     if (!data.draw) {
-      if (draw) { draw = null; hideSection(); toast('Este sorteo ya cerró.'); }
+      if (draw) { draw = null; draws = []; hideSection(); toast('Este sorteo ya cerró.'); }
       return;
     }
     if (data.now) offset = Date.parse(data.now) - Date.now();
-    if (!draw || draw.id !== data.draw.id) { draw = data.draw; setDrawInfo(draw); } else draw = data.draw;
+    const prev = draw, next = data.draw;
+    draws = data.draws?.length ? data.draws : [next];
+    if (prev && prev.id !== next.id) {
+      // El sorteo que estaba viendo dejó de mostrarse (se finalizó o se ocultó).
+      toast('Ese sorteo ya no está disponible. Te mostramos otro.');
+      resetSelection();
+    } else if (prev && prev.saleOpen && !next.saleOpen) {
+      if (modal.open) modal.close();
+      toast('La venta de este sorteo se cerró.');
+      resetSelection();
+    }
+    draw = next;
+    setDrawInfo(next);
+    renderDrawTabs();
+    root!.classList.remove('is-switching');
     for (const r of data.numbers) cells[r.n] = { state: r.state, mine: r.mine, until: r.heldUntil ? Date.parse(r.heldUntil) - offset : null };
 
     // Con cambios míos en camino no se pisa mi selección; si no, el servidor manda (y así se recupera al recargar).
-    if (!dirty && !syncing) {
+    if (next.saleOpen && !dirty && !syncing) {
       const mine = new Set(cells.flatMap((c, n) => (c.mine ? [n] : [])));
       const lostSome = [...selected].some((n) => !mine.has(n));
       if (lostSome && !modal.open) toast('Se venció el tiempo de algunos números. Elígelos de nuevo.');
@@ -241,9 +339,12 @@ function init(root: HTMLElement) {
     syncRun = (async () => {
       while (dirty) {
         dirty = false;
+        const d = draw;
+        if (!d?.saleOpen) break;
         const want = [...selected].sort((a, b) => a - b);
         try {
-          const r = await post('/api/numeros/retener', { token, numbers: want });
+          const r = await post('/api/numeros/retener', { draw: d.id, token, numbers: want });
+          if (draw?.id !== d.id) break; // cambió de sorteo mientras tanto: esa respuesta ya no aplica
           if (!r.ok) { toast(r.data?.error ?? 'No se pudo guardar tu selección.'); dirty = false; break; }
           if (!dirty) {
             const held: number[] = r.data.held ?? [];
@@ -269,6 +370,7 @@ function init(root: HTMLElement) {
   /* ---------- Tocar números ---------- */
   function toggle(n: number) {
     if (!draw) return;
+    if (!draw.saleOpen) { toast('La venta de este sorteo está cerrada.'); return; }
     const k = kindOf(n);
     if (k === 'pending' || k === 'taken') {
       toast(k === 'pending' ? `El ${pad(n)} lo está eligiendo otra persona. Si lo suelta, quedará libre.` : `El ${pad(n)} ya no está disponible.`);
@@ -323,7 +425,7 @@ function init(root: HTMLElement) {
   const setLoading = (on: boolean) => { submit.classList.toggle('is-loading', on); submit.disabled = on; };
 
   function openModal() {
-    if (!selected.size || !draw) return;
+    if (!selected.size || !draw?.saleOpen) return;
     showErr('');
     form.hidden = false;
     done.hidden = true;
@@ -363,7 +465,8 @@ function init(root: HTMLElement) {
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!draw) return;
+    if (!draw?.saleOpen) return;
+    const d = draw;
     showErr('');
     const name = nameIn.value.trim().replace(/\s+/g, ' ');
     const contact = normalize(contactIn.value);
@@ -384,13 +487,13 @@ function init(root: HTMLElement) {
       if (dirty || syncing) await sync(); // lo último que tocó ya debe estar en el servidor
       const nums = [...selected].sort((a, b) => a - b);
       if (!nums.length) { modal.close(); return; }
-      const r = await post('/api/numeros/reservar', { token, numbers: nums, name, contact, consent: true });
+      const r = await post('/api/numeros/reservar', { draw: d.id, token, numbers: nums, name, contact, consent: true });
       if (!r.ok) {
         setLoading(false);
         if (r.status === 409) { modal.close(); toast(r.data?.error ?? 'Tu selección cambió. Elige de nuevo.'); selected = new Set(); render(); void load(); return; }
         return showErr(r.data?.error ?? 'No se pudo reservar. Inténtalo de nuevo.');
       }
-      last = { code: r.data.code, numbers: r.data.numbers, total: r.data.total, expiresAt: r.data.expiresAt, name, contact, teamPhone: r.data.teamPhone ?? null };
+      last = { code: r.data.code, numbers: r.data.numbers, total: r.data.total, expiresAt: r.data.expiresAt, name, contact, teamPhone: r.data.teamPhone ?? null, drawName: d.name, drawDate: d.date };
       selected = new Set();
       render();
       showDone(last);
@@ -404,9 +507,9 @@ function init(root: HTMLElement) {
   /* ---------- Reserva hecha: paso a WhatsApp ---------- */
   const messageFor = (r: Reservation) =>
     `Hola 👋, quiero confirmar mi reserva en COLRIFAS.\n\n` +
-    `🧾 *Reserva:* ${r.code}\n` +
+    `🔖 *Reserva:* ${r.code}\n` +
     `🎫 *Números:* ${list(r.numbers)}\n` +
-    `📋 *Sorteo:* ${draw?.name ?? ''}${draw ? ` · ${fmtDate(draw.date)}` : ''}\n` +
+    `📋 *Sorteo:* ${r.drawName} · ${fmtDate(r.drawDate)}\n` +
     `💰 *Total:* ${peso(r.total)}\n` +
     `👤 *Nombre:* ${r.name}\n` +
     `📱 *Contacto:* ${r.contact}\n\n` +
@@ -424,7 +527,8 @@ function init(root: HTMLElement) {
     const label = q('[data-n-wa-label]');
     const to = r.teamPhone || team; // el número elegido para el sorteo; si no tiene, el general de site.ts
     if (to) {
-      link.href = `https://wa.me/${to}?text=${encodeURIComponent(messageFor(r))}`;
+      // api.whatsapp.com/send y no wa.me: wa.me cambia cada emoji por "�" al redirigir; este enlace los conserva.
+      link.href = `https://api.whatsapp.com/send?phone=${to}&text=${encodeURIComponent(messageFor(r))}`;
       label.textContent = 'Enviar por WhatsApp';
       q('[data-n-done-note]').textContent = `Envíanos tu reserva por WhatsApp y te indicamos cómo pagar. Tus números quedan guardados por ${span}.`;
     } else {

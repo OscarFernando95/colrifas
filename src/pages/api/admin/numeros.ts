@@ -160,7 +160,8 @@ export const POST: APIRoute = async ({ request, cookies }) => {
       if (cur.data.status === 'finished') return fail('Este sorteo ya está finalizado y no se puede reabrir.', 409, 'finished');
       await db().rpc('release_expired', { p_draw: draw }); // pasa a "cerrado" los que ya cumplieron su hora de cierre
       const { error } = await db().from('draws').update({ status: b.status }).eq('id', draw);
-      if (error?.code === '23505') return fail('Ya hay otro sorteo con la venta abierta. Ciérralo primero.', 409, 'another_open');
+      // Solo aparece si todavía no se ejecutó la migración 0005 (que permite varios sorteos abiertos a la vez).
+      if (error?.code === '23505') return fail('Ya hay otro sorteo abierto. Para vender varios a la vez falta ejecutar la migración 0005 en Supabase.', 409, 'another_open');
       if (error) throw error;
       return json({ ok: true });
     }

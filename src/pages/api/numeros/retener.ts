@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import { json, sameOriginJson } from '../../../lib/auth';
-import { db, dbConfigured, dbError, openDraw } from '../../../lib/db';
+import { db, dbConfigured, dbError, saleDraw } from '../../../lib/db';
 import { clientIp, rateLimited } from '../../../lib/limits';
 
 export const prerender = false;
@@ -16,8 +16,8 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   if (!numbers || numbers.length > 100 || !numbers.every((n: unknown) => Number.isInteger(n))) return json({ error: 'Selección inválida.' }, 400);
 
   try {
-    const draw = await openDraw();
-    if (!draw) return json({ error: 'No hay un sorteo abierto ahora mismo.' }, 409);
+    const draw = await saleDraw(body?.draw);
+    if (!draw) return json({ error: 'La venta de este sorteo no está abierta.' }, 409);
     const { data, error } = await db().rpc('hold_numbers', { p_draw: draw.id, p_numbers: numbers, p_token: token });
     if (error) throw error;
     return json({ held: data as number[] });

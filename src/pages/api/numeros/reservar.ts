@@ -1,7 +1,7 @@
 import type { APIRoute } from 'astro';
 import { json, sameOriginJson } from '../../../lib/auth';
 import { DEFAULT_COUNTRY, contactError, normalize } from '../../../lib/contact';
-import { db, dbConfigured, dbError, openDraw } from '../../../lib/db';
+import { db, dbConfigured, dbError, saleDraw } from '../../../lib/db';
 import { clientIp, rateLimited } from '../../../lib/limits';
 
 export const prerender = false;
@@ -25,8 +25,8 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   if (bad) return json({ error: bad }, 400);
 
   try {
-    const draw = await openDraw();
-    if (!draw) return json({ error: 'No hay un sorteo abierto ahora mismo.' }, 409);
+    const draw = await saleDraw(body?.draw);
+    if (!draw) return json({ error: 'La venta de este sorteo no está abierta.' }, 409);
     const { data, error } = await db().rpc('reserve_numbers', {
       p_draw: draw.id,
       p_token: token,
@@ -43,7 +43,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       total: r.total,
       expiresAt: r.expires_at,
       teamPhone: draw.teamPhone,
-      draw: { name: draw.name, date: draw.draw_date, price: draw.price_per_number },
+      draw: { id: draw.id, name: draw.name, date: draw.date, price: draw.price },
     });
   } catch (e) {
     const err = dbError(e as { message?: string; details?: string });

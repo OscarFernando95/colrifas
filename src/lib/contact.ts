@@ -74,14 +74,21 @@ export function display(contact: string | null | undefined, country = DEFAULT_CO
   return isUsername(v) ? '@' + handleOf(v) : `+${country} ${v}`;
 }
 
+/** Quita los emojis y deja el resto del texto ordenado (sin espacios sobrantes donde estaban). */
+export const withoutEmoji = (s: string) =>
+  s.replace(/[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\uFE0F\u200D]/gu, '')
+    .replace(/[ \t]+([,.;:!?])/g, '$1').replace(/^[ \t]+/gm, '').replace(/[ \t]{2,}/g, ' ');
+
 /**
  * Link para escribirle al cliente (en el computador abre WhatsApp Web o la app de escritorio).
  *  - Celular  → https://api.whatsapp.com/send?phone=<indicativo><número>&text=...
  *  - @usuario → https://wa.me/<usuario>?text=...
  */
 export function whatsAppLink(contact: string, country: string, message: string): string {
+  // wa.me redirige cambiando cada emoji por "�" (comprobado); api.whatsapp.com/send los conserva. A un @usuario solo se
+  // le puede escribir por wa.me, así que ahí el mensaje va sin emojis (las tildes, el → y el · sí llegan bien).
+  if (isUsername(contact)) return `https://wa.me/${handleOf(contact)}?text=${encodeURIComponent(withoutEmoji(message))}`;
   const text = encodeURIComponent(message);
-  if (isUsername(contact)) return `https://wa.me/${handleOf(contact)}?text=${text}`;
   const clean = contact.replace(/[^0-9+]/g, '');
   const phone = clean.startsWith('+') ? clean.slice(1) : clean.startsWith(country) ? clean : `${country}${clean}`;
   return `https://api.whatsapp.com/send?phone=${phone}&text=${text}`;
