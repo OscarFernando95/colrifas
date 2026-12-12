@@ -17,18 +17,19 @@ export const isUsername = (v: string | null | undefined) => (v ?? '').trimStart(
 /** El usuario sin el '@' inicial. */
 export const handleOf = (v: string) => v.trim().replace(/^@/, '').trim();
 
-/** Caracteres invisibles que se cuelan al copiar y pegar (marcas de dirección, espacios de ancho cero, NBSP, BOM). */
-const INVISIBLE = /[​-‏‪-‮⁠-⁤ ﻿]/g;
+/** Todo lo que no se ve y se cuela al copiar y pegar: controles, marcas de formato y caracteres "ignorables". */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
 /**
- * Como lo escribió el cliente, ya limpio: sin caracteres invisibles y con el arroba de ancho completo (＠) pasado a '@'.
- * Si trae letras es un usuario: se le pone el '@' si falta y va en minúsculas, sin espacios. Si son solo números es un
- * celular y se le quitan los espacios. Es lo único que toca el texto: la base de datos recibe ya el valor limpio.
+ * Como lo escribió el cliente, ya limpio: las variantes "de ancho completo" (＠ａ１) y los espacios raros pasan a su
+ * forma normal (NFKC) y se quitan los caracteres invisibles. Si trae letras es un usuario: se le pone el '@' si falta y
+ * va en minúsculas, sin espacios. Si son solo números es un celular y se le quitan los espacios.
+ * La base de datos recibe ya el valor limpio.
  */
 export const normalize = (v: string) => {
-  const t = v.replace(INVISIBLE, '').replace(/＠/g, '@').trim();
+  const t = v.normalize('NFKC').replace(INVISIBLE, '').trim();
   if (isUsername(t) || /[a-z]/i.test(t)) return '@' + handleOf(t).toLowerCase().replace(/\s+/g, '');
-  return t.replace(/ /g, '');
+  return t.replace(/\s+/g, '');
 };
 
 /** Motivo del error, o null si es válido. */
