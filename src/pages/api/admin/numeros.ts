@@ -65,6 +65,8 @@ export const GET: APIRoute = async ({ request, cookies }) => {
 const intIn = (v: unknown, min: number, max: number): number | null => (Number.isInteger(v) && (v as number) >= min && (v as number) <= max ? (v as number) : null);
 const numbersOf = (v: unknown): number[] | null =>
   Array.isArray(v) && v.length >= 1 && v.length <= 100 && v.every((n) => Number.isInteger(n) && n >= 0 && n <= 99) ? (v as number[]) : null;
+/** Indicativo que manda quien asigna (la app deja elegir país); si no llega o no es válido, el de Colombia. */
+const countryOf = (v: unknown): string => (typeof v === 'string' && /^\d{1,4}$/.test(v) ? v : DEFAULT_COUNTRY);
 const strIn = (v: unknown, max: number): string | null => (typeof v === 'string' && v.trim().length <= max ? v.trim() : null);
 
 /** undefined = no tocar · '' = quitar el cierre automático · fecha ISO = cerrar la venta a esa hora. */
@@ -194,7 +196,7 @@ export const POST: APIRoute = async ({ request, cookies }) => {
       const bad = contactError(contact);
       if (!nums) return fail('Elige al menos un número.');
       if (bad) return fail(bad);
-      return await rpc('admin_assign', { p_draw: draw, p_numbers: nums, p_name: strIn(b.name, 80) ?? '', p_contact: contact, p_country: DEFAULT_COUNTRY, p_paid: b.paid === true, p_actor: actor });
+      return await rpc('admin_assign', { p_draw: draw, p_numbers: nums, p_name: strIn(b.name, 80) ?? '', p_contact: contact, p_country: countryOf(b.country), p_paid: b.paid === true, p_actor: actor });
     }
     if (action === 'mark_paid') {
       if (!nums) return fail('Elige al menos un número.');
@@ -220,7 +222,7 @@ export const POST: APIRoute = async ({ request, cookies }) => {
       const bad = contactError(contact);
       if (!id) return fail('Reserva inválida.');
       if (bad) return fail(bad);
-      return await rpc('admin_update_reservation', { p_id: id, p_name: strIn(b.name, 80) ?? '', p_contact: contact, p_country: DEFAULT_COUNTRY, p_actor: actor });
+      return await rpc('admin_update_reservation', { p_id: id, p_name: strIn(b.name, 80) ?? '', p_contact: contact, p_country: countryOf(b.country), p_actor: actor });
     }
     return fail('Acción desconocida.');
   } catch (e) {
