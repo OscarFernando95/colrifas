@@ -58,11 +58,12 @@ function build(kit: Kit) {
   let search = '';
   let selectMode = false;
   const picked = new Set<number>();
-  let seen: Set<string> | null = null;
   let content: HTMLElement | null = null;
   let pollTimer = 0;
 
   const nowMs = () => Date.now() + offset;
+  // Al tocar una notificación se abre el sorteo de esa reserva (ver admin-avisos.ts).
+  window.addEventListener('adm:sorteo', (e) => { drawId = (e as CustomEvent<string>).detail; });
 
   /* ---------- Datos ---------- */
   async function load() {
@@ -71,13 +72,6 @@ function build(kit: Kit) {
     data = d;
     drawId = d.draw?.id ?? '';
     try { sessionStorage.setItem('adm_draw', drawId); } catch { /* sin almacenamiento */ }
-    // Avisar de reservas nuevas llegadas desde la web mientras el panel está abierto
-    const codes = new Set(d.reservations.map((r) => r.code));
-    if (seen) {
-      const fresh = d.reservations.filter((r) => !seen!.has(r.code) && r.source === 'web');
-      if (fresh.length) say(fresh.length === 1 ? `Nueva reserva ${fresh[0].code} de ${fresh[0].customer_name}.` : `${fresh.length} reservas nuevas desde la web.`);
-    }
-    seen = codes;
   }
   const act = (action: string, extra: Record<string, unknown> = {}) => api('/api/admin/numeros', { action, draw: data!.draw!.id, ...extra });
   const refresh = async () => { await load(); paint(); };
