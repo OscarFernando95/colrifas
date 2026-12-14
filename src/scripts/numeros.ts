@@ -440,6 +440,8 @@ function init(root: HTMLElement) {
     const t = document.createElement('b');
     t.textContent = peso(nums.length * draw.price);
     sum.append(t);
+    // Con WhatsApp del equipo, reservar y abrir el chat es un solo paso: el botón lo dice.
+    q('[data-n-submit-label]').textContent = draw.teamPhone || team ? 'Reservar y enviar por WhatsApp' : 'Reservar mis números';
     modal.showModal();
     document.documentElement.classList.add('numeros-modal');
     updateBar();
@@ -448,6 +450,7 @@ function init(root: HTMLElement) {
   }
   continueBtns.forEach((b) => b.addEventListener('click', openModal));
   modal.addEventListener('close', () => {
+    clearTimeout(waTimer); // si cierra enseguida, no se le saca de la página
     document.documentElement.classList.remove('numeros-modal');
     updateBar();
     void load();
@@ -515,6 +518,9 @@ function init(root: HTMLElement) {
     `📱 *Contacto:* ${r.contact}\n\n` +
     `¿Me indican cómo hago el pago? 🙌`;
 
+  let waTimer = 0;
+  q('[data-n-wa]').addEventListener('click', () => clearTimeout(waTimer)); // ya lo abrió a mano
+
   function showDone(r: Reservation) {
     form.hidden = true;
     done.hidden = false;
@@ -530,7 +536,10 @@ function init(root: HTMLElement) {
       // api.whatsapp.com/send y no wa.me: wa.me cambia cada emoji por "�" al redirigir; este enlace los conserva.
       link.href = `https://api.whatsapp.com/send?phone=${to}&text=${encodeURIComponent(messageFor(r))}`;
       label.textContent = 'Enviar por WhatsApp';
-      q('[data-n-done-note]').textContent = `Envíanos tu reserva por WhatsApp y te indicamos cómo pagar. Tus números quedan guardados por ${span}.`;
+      q('[data-n-done-note]').textContent = `Falta un paso: envía el mensaje en WhatsApp y te indicamos cómo pagar. Si no se abrió solo, toca el botón. Tus números quedan guardados por ${span}.`;
+      // Se abre solo, en esta misma pestaña: una ventana nueva después de esperar al servidor la bloquean los navegadores.
+      // La pausa deja ver que la reserva quedó hecha.
+      waTimer = window.setTimeout(() => { window.location.href = link.href; }, 900);
     } else {
       // Aún sin WhatsApp del equipo: se copia la reserva y se envía en el grupo.
       link.href = group;
