@@ -64,6 +64,10 @@ export const sameContact = (a: string | null | undefined, b: string | null | und
   return ca !== '' && ca === canonical(b);
 };
 
+/** Llave para juntar las reservas de un mismo cliente: el @usuario, o el celular con su indicativo. */
+export const clientKey = (contact: string, country = DEFAULT_COUNTRY) =>
+  isUsername(contact) || country === DEFAULT_COUNTRY ? canonical(contact) : `${country}:${canonical(contact)}`;
+
 /** Búsqueda tolerante: celular o @usuario, con o sin '@', sin importar mayúsculas ni espacios. */
 export function matchesSearch(stored: string | null | undefined, query: string): boolean {
   const q = query.trim();

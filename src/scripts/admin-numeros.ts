@@ -1,7 +1,7 @@
 // Módulo "Números y reservas" del panel /admin. Lo carga admin.astro y lo usa public/admin.js (ver AdminModules).
 // Muestra el tablero 00–99, las reservas y el historial, y le da al equipo las acciones: asignar, pagar, abonar,
 // extender, liberar, corregir datos del cliente y escribirle por WhatsApp. Las reglas viven en la base de datos.
-import { cobroMessage, contactError, display, ganadorMessage, isUsername, handleOf, matchesSearch, normalize, pagoMessage, whatsAppLink } from '../lib/contact';
+import { clientKey, cobroMessage, contactError, display, ganadorMessage, isUsername, handleOf, matchesSearch, normalize, pagoMessage, whatsAppLink } from '../lib/contact';
 
 type Status = 'available' | 'held' | 'reserved' | 'paid';
 interface Num { number: number; status: Status; reservation_id: string | null; paid_amount: number; expires_at: string | null }
@@ -83,6 +83,14 @@ function build(kit: Kit) {
   const numsOfRes = (id: string) => data!.numbers.filter((n) => n.reservation_id === id);
   const balanceOf = (nums: Num[]) => nums.reduce((s, n) => s + Math.max(0, price() - n.paid_amount), 0);
   const paidOf = (nums: Num[]) => nums.reduce((s, n) => s + n.paid_amount, 0);
+  const keyOf = (r: Res) => clientKey(r.contact, r.country_code);
+  /** Todas las reservas del mismo cliente en este sorteo (las más recientes primero, como llegan). */
+  const sameClient = (r: Res) => data!.reservations.filter((x) => keyOf(x) === keyOf(r));
+  /** El vencimiento que primero se cumple entre varios números sin pagar. */
+  const soonestExpiry = (nums: Num[]) => {
+    const dated = nums.filter((n) => n.expires_at).sort((a, b) => Date.parse(a.expires_at!) - Date.parse(b.expires_at!));
+    return expiry(dated[0] ?? nums[0]);
+  };
 
   function expiry(n: Num): string {
     if (n.status === 'paid') return '';
@@ -163,32 +171,46 @@ function build(kit: Kit) {
     ]);
   }
 
-  /** Todo lo que se puede hacer con una reserva. Las acciones aplican a los números que estén marcados. */
-  function reservationDialog(resId: string, focus?: number) {
+  /**
+   * Todo lo que se puede hacer con un cliente: junta los números de todas sus reservas en este sorteo.
+   * Las acciones aplican a los números que estén marcados. Con `onlyThis` (al tocar un número del tablero)
+   * solo quedan marcados los de esa reserva.
+   */
+  function reservationDialog(resId: string, focus?: number, onlyThis = false) {
     const checked = new Set<number>();
-    let started = false, editing = false;
+    let anchor = resId, started = false, editing = false;
     dialog((close, render) => {
-      const res = resOf(resId);
-      const mine = res ? numsOfRes(resId) : [];
-      if (!res || !mine.length) {
-        return [h('h2', {}, 'Reserva sin números'), h('p', { class: 'hint' }, 'Todos los números de esta reserva ya se liberaron.'), h('div', { class: 'actions' }, btn('Cerrar', close))];
+      const first = resOf(anchor);
+      const group = first ? sameClient(first) : [];
+      const reservations = group.filter((r) => numsOfRes(r.id).length);
+      const ids = new Set(reservations.map((r) => r.id));
+      const mine = data!.numbers.filter((n) => n.reservation_id && ids.has(n.reservation_id));
+      if (!mine.length) {
+        return [h('h2', {}, 'Reserva sin números'), h('p', { class: 'hint' }, 'Todos los números de este cliente ya se liberaron.'), h('div', { class: 'actions' }, btn('Cerrar', close))];
       }
-      if (!started) { mine.forEach((n) => checked.add(n.number)); started = true; }
+      const res = reservations[0]; // la más reciente: de ella salen el nombre y el contacto
+      const several = reservations.length > 1;
+      if (!started) { mine.filter((n) => !onlyThis || n.reservation_id === resId).forEach((n) => checked.add(n.number)); started = true; }
       for (const n of [...checked]) if (!mine.some((m) => m.number === n)) checked.delete(n);
       const sel = mine.filter((n) => checked.has(n.number));
       const unpaid = sel.filter((n) => n.status !== 'paid');
       const draw = data!.draw!;
       const doRun = (fn: () => Promise<unknown>, ok: string) => run(fn, ok, render);
       const nums = () => [...checked];
+      const origin = (r: Res) => `${r.source === 'web' ? 'Reservó en la web' : 'Asignada por el equipo'} · ${when(r.created_at)}`;
 
       const rows = mine.map((n) => {
         const cb = h('input', { type: 'checkbox', checked: checked.has(n.number) });
         cb.addEventListener('change', () => { cb.checked ? checked.add(n.number) : checked.delete(n.number); render(); });
         const state = n.status === 'paid' ? 'Pagado' : n.paid_amount > 0 ? `Abonó ${peso(n.paid_amount)} de ${peso(price())}` : 'Por pagar';
-        return h('label', { class: `adm-num ${n.status}${n.number === focus ? ' focus' : ''}` }, cb, h('b', {}, pad(n.number)), h('span', {}, state), h('small', {}, expiry(n)));
+        const note = [several ? resOf(n.reservation_id)?.code : '', expiry(n)].filter(Boolean).join(' · ');
+        return h('label', { class: `adm-num ${n.status}${n.number === focus ? ' focus' : ''}` }, cb, h('b', {}, pad(n.number)), h('span', {}, state), h('small', {}, note));
       });
 
-      const forms = editing ? editForm(res, () => { editing = false; render(); }) : null;
+      // "Corregir datos" cambia las reservas de los números marcados (o todas, si no hay ninguno marcado).
+      const marked = reservations.filter((r) => sel.some((n) => n.reservation_id === r.id));
+      const targets = marked.length ? marked : reservations;
+      const forms = editing ? editForm(targets, (saved) => { editing = false; if (saved) anchor = targets[0].id; render(); }) : null;
 
       const msgBtns = [];
       if (unpaid.length) {
@@ -199,8 +221,9 @@ function build(kit: Kit) {
       }
 
       return [
-        h('div', { class: 'adm-head' }, h('h2', {}, res.customer_name), h('span', { class: 'adm-code' }, res.code)),
-        h('p', { class: 'hint' }, `${display(res.contact, res.country_code)} · ${res.source === 'web' ? 'Reservó en la web' : 'Asignada por el equipo'} · ${when(res.created_at)}`),
+        h('div', { class: 'adm-head' }, h('h2', {}, res.customer_name), h('span', { class: 'adm-code' }, several ? `${reservations.length} reservas` : res.code)),
+        h('p', { class: 'hint' }, `${display(res.contact, res.country_code)}${several ? '' : ` · ${origin(res)}`}`),
+        ...(several ? reservations.map((r) => h('p', { class: 'hint', style: 'margin:0' }, `${r.code} · ${r.customer_name} · ${origin(r)}`)) : []),
         h('div', { class: 'adm-nums' }, rows),
         h('div', { class: 'adm-sum' },
           h('span', {}, `${sel.length} de ${mine.length} marcados`),
@@ -222,20 +245,24 @@ function build(kit: Kit) {
     }, true);
   }
 
-  function editForm(res: Res, done: () => void) {
-    const name = h('input', { value: res.customer_name, maxLength: 80 });
-    const contact = h('input', { value: res.contact, maxLength: 40, autocapitalize: 'none', spellcheck: false });
+  function editForm(targets: Res[], done: (saved: boolean) => void) {
+    const name = h('input', { value: targets[0].customer_name, maxLength: 80 });
+    const contact = h('input', { value: targets[0].contact, maxLength: 40, autocapitalize: 'none', spellcheck: false });
     const err = h('p', { class: 'adm-err', hidden: true });
     const save = h('button', { class: 'primary small', type: 'button' }, 'Guardar datos');
     save.addEventListener('click', async () => {
       const c = normalize(contact.value), bad = contactError(c);
       if (bad) { err.textContent = bad; err.hidden = false; return; }
       save.disabled = true;
-      try { await api('/api/admin/numeros', { action: 'edit_customer', draw: data!.draw!.id, reservation: res.id, name: name.value.trim(), contact: c }); await refresh(); say('Datos corregidos.'); done(); }
-      catch (e) { err.textContent = (e as Error).message; err.hidden = false; save.disabled = false; }
+      try {
+        for (const r of targets) await api('/api/admin/numeros', { action: 'edit_customer', draw: data!.draw!.id, reservation: r.id, name: name.value.trim(), contact: c });
+        await refresh(); say('Datos corregidos.'); done(true);
+      } catch (e) { err.textContent = (e as Error).message; err.hidden = false; save.disabled = false; }
     });
-    return h('div', { class: 'adm-inline' }, h('label', {}, 'Nombre', name), h('label', {}, 'Celular o @usuario', contact), err,
-      h('div', { class: 'actions' }, save, btn('Cancelar', done)));
+    return h('div', { class: 'adm-inline' },
+      targets.length > 1 ? h('p', { class: 'hint' }, `Se corrige en ${targets.length} reservas: ${targets.map((r) => r.code).join(', ')}.`) : null,
+      h('label', {}, 'Nombre', name), h('label', {}, 'Celular o @usuario', contact), err,
+      h('div', { class: 'actions' }, save, btn('Cancelar', () => done(false))));
   }
 
   /** El abono se reparte entre los números marcados, de menor a mayor, hasta agotarlo. */
@@ -302,7 +329,7 @@ function build(kit: Kit) {
     }
     if (n.status === 'available') assignDialog([n.number]);
     else if (n.status === 'held') heldDialog(n);
-    else if (n.reservation_id) reservationDialog(n.reservation_id, n.number);
+    else if (n.reservation_id) reservationDialog(n.reservation_id, n.number, true);
   }
 
   type Snap = NonNullable<Draw['final_board']>[string];
@@ -348,26 +375,47 @@ function build(kit: Kit) {
   }
 
   /* ---------- Vista: reservas ---------- */
-  function reservationCard(r: Res) {
-    const mine = numsOfRes(r.id);
+  /** Las reservas juntadas por cliente; quien reservó más recientemente va primero. */
+  function byClient(reservations: Res[]) {
+    const groups = new Map<string, Res[]>();
+    for (const r of reservations) {
+      const g = groups.get(keyOf(r));
+      if (g) g.push(r); else groups.set(keyOf(r), [r]);
+    }
+    return [...groups.values()];
+  }
+  const numsOfGroup = (group: Res[]) => group.flatMap((r) => numsOfRes(r.id)).sort((a, b) => a.number - b.number);
+
+  /** Una tarjeta por cliente, con todo lo que tiene en el sorteo. */
+  function clientCard(group: Res[]) {
+    const live = group.filter((r) => numsOfRes(r.id).length);
+    const gone = group.filter((r) => !numsOfRes(r.id).length);
+    const mine = numsOfGroup(group);
     const unpaid = mine.filter((n) => n.status !== 'paid');
     const released = !mine.length;
+    const shown = released ? group : live;
+    const r = shown[0];
+    const several = shown.length > 1;
     const state = released ? badge('Liberada', 'off') : unpaid.length ? badge('Por cobrar', 'warn') : badge('Pagada', 'ok');
-    const soonest = unpaid.map(expiry).find(Boolean) ?? '';
+    const soonest = unpaid.length ? soonestExpiry(unpaid) : '';
     return h('article', { class: `adm-res${released ? ' released' : ''}` },
       h('div', { class: 'adm-res-top' },
-        h('span', { class: 'adm-code' }, r.code),
+        h('span', { class: 'adm-code' }, several ? `${shown.length} reservas` : r.code),
         h('div', { class: 'adm-who' }, h('b', {}, r.customer_name), h('span', {}, display(r.contact, r.country_code))),
         state),
       released
         ? h('p', { class: 'hint' }, 'Sus números se liberaron (vencieron o los liberó el equipo).')
         : h('div', { class: 'adm-chips' }, mine.map((n) => h('span', { class: `adm-chip ${n.status}` }, pad(n.number)))),
+      // Con varias reservas, de cuál salió cada número (y el nombre, si esa vez escribió otro).
+      ...(several ? shown.map((x) => h('p', { class: 'hint', style: 'margin:0' },
+        [x.code, when(x.created_at), list(numsOfRes(x.id).map((n) => n.number)), x.customer_name !== r.customer_name ? x.customer_name : ''].filter(Boolean).join(' · '))) : []),
+      !released && gone.length ? h('p', { class: 'hint', style: 'margin:0' }, `Liberadas: ${gone.map((x) => x.code).join(', ')}`) : null,
       released ? null : h('p', { class: 'adm-money' },
         h('span', {}, `Total ${peso(mine.length * price())}`), h('span', {}, `Pagado ${peso(paidOf(mine))}`),
         unpaid.length ? h('b', {}, `Debe ${peso(balanceOf(mine))}`) : null, soonest ? h('small', {}, soonest) : null),
       h('div', { class: 'actions' },
-        !released && unpaid.length ? link('Cobrar por WhatsApp', whatsAppLink(r.contact, r.country_code, cobroMessage({ drawName: data!.draw!.name, numbers: unpaid.map((n) => n.number), total: balanceOf(unpaid), abonos: paidOf(unpaid) })), 'wa small') : null,
-        !released && unpaid.length ? btn('Marcar pagado', () => {
+        unpaid.length ? link('Cobrar por WhatsApp', whatsAppLink(r.contact, r.country_code, cobroMessage({ drawName: data!.draw!.name, numbers: unpaid.map((n) => n.number), total: balanceOf(unpaid), abonos: paidOf(unpaid) })), 'wa small') : null,
+        unpaid.length ? btn('Marcar pagado', () => {
           if (!confirm(`¿Confirmas el pago de ${r.customer_name} (${list(unpaid.map((n) => n.number))}) por ${peso(balanceOf(unpaid))}?`)) return;
           void run(() => act('mark_paid', { numbers: unpaid.map((n) => n.number) }), 'Pago confirmado.');
         }, 'primary small') : null,
@@ -378,16 +426,17 @@ function build(kit: Kit) {
     const box = h('div', { class: 'adm-list' });
     const fill = () => {
       const q = search.trim().toLowerCase();
-      const rows = data!.reservations.filter((r) => {
-        const mine = numsOfRes(r.id);
+      const pool = filter === 'liberadas' ? data!.reservations.filter((r) => !numsOfRes(r.id).length) : data!.reservations;
+      const rows = byClient(pool).filter((group) => {
+        const mine = numsOfGroup(group);
         const unpaid = mine.some((n) => n.status !== 'paid');
         if (filter === 'pendientes' && !(mine.length && unpaid)) return false;
         if (filter === 'pagadas' && !(mine.length && !unpaid)) return false;
-        if (filter === 'liberadas' && mine.length) return false;
         if (!q) return true;
-        return r.code.toLowerCase().includes(q) || r.customer_name.toLowerCase().includes(q) || matchesSearch(r.contact, search) || mine.some((n) => pad(n.number) === q);
+        return mine.some((n) => pad(n.number) === q)
+          || group.some((r) => r.code.toLowerCase().includes(q) || r.customer_name.toLowerCase().includes(q) || matchesSearch(r.contact, search));
       });
-      box.replaceChildren(...(rows.length ? rows.map(reservationCard) : [h('p', { class: 'hint' }, 'No hay reservas con ese filtro.')]));
+      box.replaceChildren(...(rows.length ? rows.map(clientCard) : [h('p', { class: 'hint' }, 'No hay reservas con ese filtro.')]));
     };
     const s = h('input', { type: 'search', placeholder: 'Buscar por nombre, celular, @usuario, código o número', value: search });
     s.addEventListener('input', () => { search = s.value; fill(); });
@@ -671,7 +720,8 @@ function build(kit: Kit) {
 
   function tabsBar() {
     const t = (id: typeof tab, label: string, hash: string) => h('button', { type: 'button', class: `adm-tab${tab === id ? ' on' : ''}`, 'aria-current': tab === id ? 'page' : null, onclick: () => go(hash) }, label);
-    const pending = new Set(data!.numbers.filter((n) => n.status === 'reserved' && n.reservation_id).map((n) => n.reservation_id)).size;
+    // Clientes (no reservas) que deben algo.
+    const pending = byClient(data!.numbers.filter((n) => n.status === 'reserved').flatMap((n) => resOf(n.reservation_id) ?? [])).length;
     return h('div', { class: 'adm-tabs', role: 'navigation' },
       t('tablero', 'Tablero', '#numeros/tablero'),
       t('reservas', pending ? `Reservas · ${pending} por cobrar` : 'Reservas', '#numeros/reservas'),
