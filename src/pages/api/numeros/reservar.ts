@@ -3,6 +3,7 @@ import { json, sameOriginJson } from '../../../lib/auth';
 import { DEFAULT_COUNTRY, contactError, normalize } from '../../../lib/contact';
 import { db, dbConfigured, dbError, saleDraw } from '../../../lib/db';
 import { clientIp, rateLimited } from '../../../lib/limits';
+import { notifyReservation } from '../../../lib/telegram';
 
 export const prerender = false;
 
@@ -37,6 +38,8 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     });
     if (error) throw error;
     const r = data as { code: string; numbers: number[]; total: number; expires_at: string };
+    // Se espera a que salga: en Vercel lo que queda pendiente al responder puede no ejecutarse.
+    await notifyReservation({ code: r.code, name, contact, numbers: r.numbers, total: r.total, drawName: draw.name });
     return json({
       code: r.code,
       numbers: r.numbers,
