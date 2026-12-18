@@ -26,9 +26,33 @@
         "/evidencias/mxt51b38-ce800ce5.jpg",
         "/evidencias/mxt51cjb-27d955f8.jpg"
       ]
+    },
+    {
+      "id": "sorteo-mxt5j5kx",
+      "date": "2026-11-25",
+      "number": "0388",
+      "note": "",
+      "results": {
+        "last2": {
+          "prize": "50000",
+          "winner": "@deisy_guerrero_art"
+        },
+        "first2": {
+          "prize": "Número Grátis",
+          "winner": "@jeimy_barrios"
+        },
+        "middle2": {
+          "prize": "Número Grátis",
+          "winner": "@jdeivid16_"
+        }
+      },
+      "images": [
+        "/evidencias/mxt5nlwx-464d8104.jpg",
+        "/evidencias/mxt5nr8c-480fc9ce.jpg"
+      ]
     }
   ],
-  "drawsTotal": 1,
+  "drawsTotal": 2,
   "testimonials": [
     {
       "id": "testimonio-mwmvrczg",
