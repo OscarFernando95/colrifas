@@ -1,6 +1,8 @@
 // Módulo "Números y reservas" del panel /admin. Lo carga admin.astro y lo usa public/admin.js (ver AdminModules).
 // Muestra el tablero 00–99, las reservas y el historial, y le da al equipo las acciones: asignar, pagar, abonar,
 // extender, liberar, corregir datos del cliente y escribirle por WhatsApp. Las reglas viven en la base de datos.
+import { renderBoardImage } from './board-image';
+import { fmtDate } from '../lib/format';
 import { clientKey, cobroMessage, contactError, display, ganadorMessage, isUsername, handleOf, matchesSearch, normalize, pagoMessage, whatsAppLink } from '../lib/contact';
 
 type Status = 'available' | 'held' | 'reserved' | 'paid';
@@ -56,6 +58,7 @@ function build(kit: Kit) {
   let tab: 'lista' | 'tablero' | 'reservas' | 'historial' = 'lista';
   let filter: 'pendientes' | 'pagadas' | 'liberadas' | 'todas' = 'pendientes';
   let search = '';
+  let query = ''; // lo escrito en el buscador de clientes (se conserva si el panel se vuelve a dibujar)
   let selectMode = false;
   const picked = new Set<number>();
   let content: HTMLElement | null = null;
@@ -447,6 +450,177 @@ function build(kit: Kit) {
     return [h('div', { class: 'adm-filters' }, s, f), box];
   }
 
+  /* ---------- Buscador de clientes con sugerencias ---------- */
+  type Range = [number, number];
+  /** Sin tildes ni mayúsculas, letra por letra: así las posiciones coinciden con el texto original. */
+  const fold = (s: string) => s.split('').map((c) => (c.normalize('NFD')[0] ?? c).toLowerCase()[0] ?? c).join('');
+  const textRange = (text: string, q: string): Range | null => {
+    const i = fold(text).indexOf(q);
+    return i < 0 || !q ? null : [i, i + q.length];
+  };
+  /** Busca los dígitos en un celular sin importar el formato; devuelve dónde quedan en el texto. */
+  const digitRange = (text: string, digits: string): Range | null => {
+    const at: number[] = [];
+    let all = '';
+    text.split('').forEach((c, i) => { if (/\d/.test(c)) { at.push(i); all += c; } });
+    const i = all.indexOf(digits);
+    return i < 0 || !digits ? null : [at[i], at[i + digits.length - 1] + 1];
+  };
+  const mark = (text: string, r: Range | null): (string | Node)[] =>
+    r ? [text.slice(0, r[0]), h('mark', {}, text.slice(r[0], r[1])), text.slice(r[1])] : [text];
+
+  interface Hit { r: Res; mine: Num[]; rank: number; focus?: number; shown: string; nameAt: Range | null; alias: Res | null; contactAt: Range | null; code: Res | null; codeAt: Range | null }
+  /** Clientes del sorteo que coinciden con lo escrito: por nombre, celular, @usuario, código o número de la rifa. */
+  function suggest(raw: string): Hit[] {
+    const q = raw.trim();
+    if (!q) return [];
+    const word = fold(q).replace(/^@/, '') || fold(q);
+    const digits = q.replace(/[\s+\-().]/g, '');
+    const numeric = /^\d+$/.test(digits);
+    const hits: Hit[] = [];
+    for (const group of byClient(data!.reservations)) {
+      const live = group.filter((r) => numsOfRes(r.id).length);
+      if (!live.length) continue;
+      const mine = numsOfGroup(live);
+      const r = live[0]; // la más reciente: de ella salen el nombre y el contacto que se muestran
+      const shown = display(r.contact, r.country_code);
+      const v = r.contact.trim(), off = Math.max(0, shown.indexOf(v));
+      const inContact = isUsername(v) ? textRange(v, word) : numeric ? digitRange(v, digits) : null;
+      const contactAt: Range | null = inContact ? [inContact[0] + off, inContact[1] + off] : null;
+      const nameOwner = numeric ? null : live.find((x) => textRange(x.customer_name, word)) ?? null;
+      const nameAt = nameOwner === r ? textRange(r.customer_name, word) : null;
+      const code = q.length >= 3 ? live.find((x) => textRange(x.code, word)) ?? null : null; // con 1 o 2 letras casi todo coincidiría
+      const focus = numeric && digits.length <= 2 && mine.some((n) => n.number === Number(digits)) ? Number(digits) : undefined;
+      if (!nameOwner && !contactAt && !code && focus === undefined) continue;
+      const rank = focus !== undefined ? 0 : (nameAt?.[0] === 0 || inContact?.[0] === 0) ? 1 : nameOwner || contactAt ? 2 : 3;
+      hits.push({ r, mine, rank, focus, shown, nameAt, alias: nameOwner && nameOwner !== r ? nameOwner : null, contactAt, code, codeAt: code ? textRange(code.code, word) : null });
+    }
+    return hits.sort((a, b) => a.rank - b.rank); // a igual rango, el más reciente primero
+  }
+
+  function searchBar() {
+    const input = h('input', { type: 'search', placeholder: 'Buscar cliente: nombre, celular, @usuario, código o número', value: query, autocomplete: 'off', spellcheck: false, 'aria-label': 'Buscar cliente en este sorteo', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'adm-sug' }) as HTMLInputElement;
+    const list = h('div', { class: 'adm-sug', id: 'adm-sug', role: 'listbox', hidden: true });
+    let hits: Hit[] = [], active = -1;
+
+    const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); active = -1; };
+    const choose = (hit: Hit) => { close(); reservationDialog(hit.r.id, hit.focus); };
+    const paintActive = () => list.querySelectorAll('.adm-sug-item').forEach((el, i) => el.classList.toggle('on', i === active));
+
+    function open() {
+      query = input.value;
+      hits = suggest(query);
+      active = hits.length ? 0 : -1;
+      if (!query.trim()) { close(); return; }
+      const shownHits = hits.slice(0, 8);
+      list.replaceChildren(...(shownHits.length ? shownHits.map((x, i) => {
+        const unpaid = x.mine.filter((n) => n.status !== 'paid');
+        const chips = x.mine.slice(0, 10).map((n) => h('span', { class: `adm-chip ${n.status}${n.number === x.focus ? ' hit' : ''}` }, pad(n.number)));
+        if (x.mine.length > 10) chips.push(h('span', { class: 'hint' }, `+${x.mine.length - 10}`));
+        const item = h('button', { type: 'button', class: 'adm-sug-item', role: 'option', 'data-i': i },
+          h('span', { class: 'adm-sug-who' },
+            h('b', {}, ...mark(x.r.customer_name, x.nameAt)),
+            h('small', {}, ...mark(x.shown, x.contactAt)),
+            x.alias ? h('small', {}, '· también como ', ...mark(x.alias.customer_name, textRange(x.alias.customer_name, fold(query.trim()).replace(/^@/, '')))) : null,
+            x.code ? h('span', { class: 'adm-code tiny' }, ...mark(x.code.code, x.codeAt)) : null),
+          h('span', { class: 'adm-chips' }, chips, unpaid.length ? badge(`Debe ${peso(balanceOf(x.mine))}`, 'warn') : badge('Pagado', 'ok')));
+        item.addEventListener('click', () => choose(x));
+        return item;
+      }) : [h('p', { class: 'hint', style: 'margin:10px 12px' }, 'Nadie coincide con lo que escribiste en este sorteo.')]),
+      ...(hits.length > 8 ? [h('p', { class: 'hint', style: 'margin:6px 12px 10px' }, `Y ${hits.length - 8} más: escribe un poco más para afinar.`)] : []));
+      list.hidden = false;
+      input.setAttribute('aria-expanded', 'true');
+      paintActive();
+    }
+
+    input.addEventListener('input', open);
+    input.addEventListener('focus', open);
+    input.addEventListener('blur', () => window.setTimeout(close, 150)); // deja pasar el toque en una sugerencia
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { close(); return; }
+      if (!hits.length || list.hidden) return;
+      const n = Math.min(hits.length, 8);
+      if (e.key === 'ArrowDown') { active = (active + 1) % n; paintActive(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { active = (active - 1 + n) % n; paintActive(); e.preventDefault(); }
+      else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); choose(hits[active]); }
+    });
+    // Tocar una sugerencia no debe quitarle el foco al campo antes de tiempo.
+    list.addEventListener('pointerdown', (e) => e.preventDefault());
+    return h('div', { class: 'adm-search' }, input, list);
+  }
+
+  /* ---------- Compartir la tabla como imagen ---------- */
+  const SHARE_KEY = (id: string) => `adm_share_msg_${id}`;
+  function shareDialog() {
+    const d = data!.draw!;
+    const finished = d.status === 'finished' && d.final_board;
+    const taken = new Set<number>(finished
+      ? Object.entries(d.final_board!).filter(([, v]) => v.status === 'reserved' || v.status === 'paid').map(([n]) => Number(n))
+      : data!.numbers.filter((n) => n.status === 'reserved' || n.status === 'paid').map((n) => n.number));
+    const prize = (v: string | null) => (v ? money(v) : '');
+    // El mismo texto de la app Android; se puede cambiar y se recuerda en este navegador.
+    const defaultMessage = [
+      '🔥 ¡YA ESTÁ AQUÍ! 🔥', '💥 COLRIFAS PRESENTE CON TODO 💥', '', `SORTEO HOY CON LA ${d.name}`, '', '😱 MIRA ESTOS PREMIOS:',
+      ...(d.prize_first2 ? [`⭐${prize(d.prize_first2)} 2 Primeras cifras`] : []),
+      ...(d.prize_middle2 ? [`⭐${prize(d.prize_middle2)} 2 cifras del Medio`] : []),
+      ...(d.prize_last2 ? [`⭐${prize(d.prize_last2)} 2 últimas cifras`] : []),
+      '', `💸 Valor: solo a ${peso(d.price_per_number)} el número`, '',
+      '⚠️ TIEMPO LÍMITE', '✅ Hoy hasta 7:00 PM → PAGOS CONFIRMADOS', '🚫 Después de 7:00 PM → Se liberan sin pago', '',
+      '¿QUE ESPERAS? ¡TUS NÚMEROS SE VAN! PARTICIPA YA👆',
+    ].join('\n');
+    let saved: string | null = null;
+    try { saved = localStorage.getItem(SHARE_KEY(d.id)); } catch { /* sin almacenamiento */ }
+
+    const message = h('textarea', { rows: 9, value: saved ?? defaultMessage, 'aria-label': 'Mensaje que acompaña la imagen' }) as HTMLTextAreaElement;
+    message.addEventListener('input', () => { try { localStorage.setItem(SHARE_KEY(d.id), message.value); } catch { /* sin almacenamiento */ } });
+    const preview = h('img', { alt: 'Vista previa de la tabla', class: 'adm-share-img' }) as HTMLImageElement;
+    const note = h('p', { class: 'hint' }, 'Preparando la imagen…');
+    let blob: Blob | null = null, url = '';
+    const file = () => new File([blob!], `tabla-${d.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'sorteo'}.png`, { type: 'image/png' });
+
+    const share = h('button', { type: 'button', class: 'primary', disabled: true }, 'Compartir por WhatsApp') as HTMLButtonElement;
+    const download = h('button', { type: 'button', disabled: true }, 'Descargar imagen') as HTMLButtonElement;
+    const copyImg = h('button', { type: 'button', disabled: true }, 'Copiar imagen') as HTMLButtonElement;
+    const copyMsg = btn('Copiar mensaje', async () => {
+      try { await navigator.clipboard.writeText(message.value); say('Mensaje copiado.'); } catch { message.select(); say('Selecciona el texto y cópialo.', false); }
+    });
+
+    share.addEventListener('click', async () => {
+      try { await navigator.share({ files: [file()], text: message.value }); } catch (e) { if ((e as Error).name !== 'AbortError') say('No se pudo abrir el menú de compartir. Usa "Descargar imagen".', false); }
+    });
+    download.addEventListener('click', () => {
+      const a = h('a', { href: url, download: file().name }) as HTMLAnchorElement;
+      document.body.append(a); a.click(); a.remove();
+    });
+    copyImg.addEventListener('click', async () => {
+      try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob! })]); say('Imagen copiada. Pégala en WhatsApp con Ctrl+V (o mantén presionado y Pegar).'); }
+      catch { say('Este navegador no deja copiar la imagen. Usa "Descargar imagen".', false); }
+    });
+
+    void renderBoardImage({
+      company: 'COLRIFAS', name: d.name, dateLabel: fmtDate(d.draw_date), price: d.price_per_number, taken,
+      prizes: [d.prize_first2 && `2 Primeras: ${prize(d.prize_first2)}`, d.prize_middle2 && `2 Medio: ${prize(d.prize_middle2)}`, d.prize_last2 && `2 Últimas: ${prize(d.prize_last2)}`].filter(Boolean) as string[],
+      logoUrl: '/img/logo-colrifas-grande.png',
+    }).then((b) => {
+      blob = b; url = URL.createObjectURL(b); preview.src = url;
+      const canShare = typeof navigator.canShare === 'function' && navigator.canShare({ files: [file()] });
+      note.textContent = canShare
+        ? 'Toca "Compartir por WhatsApp", elige el chat o el grupo y listo.'
+        : 'Descarga o copia la imagen y pégala en WhatsApp junto con el mensaje (en el celular aparece el botón Compartir).';
+      share.hidden = !canShare; share.disabled = !canShare;
+      download.disabled = false;
+      copyImg.disabled = typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write;
+    }).catch((e: Error) => { note.textContent = e.message; note.className = 'adm-err'; });
+
+    dialog((close) => [
+      h('h2', {}, 'Compartir la tabla'),
+      h('p', { class: 'hint' }, `${d.name} · ${taken.size} ocupados, ${100 - taken.size} disponibles. Es la misma imagen de la app: no muestra nombres de nadie.`),
+      preview, note,
+      h('label', {}, 'Mensaje que la acompaña (se recuerda para este sorteo)', message),
+      h('div', { class: 'actions wrap' }, share, download, copyImg, copyMsg, btn('Cerrar', close)),
+    ], true, () => { if (url) URL.revokeObjectURL(url); });
+  }
+
   /* ---------- Vista: historial ---------- */
   function historyTab() {
     if (!data!.audit.length) return [h('p', { class: 'hint' }, 'Todavía no hay movimientos.')];
@@ -695,6 +869,7 @@ function build(kit: Kit) {
     if (!finished) acts.push(btn('Eliminar sorteo', () => deleteDraw(), 'danger'));
     if (data!.teamNumbers) acts.push(btn('WhatsApp del equipo', () => go('#numeros/whatsapp')));
     if (d.status === 'open') acts.push(link('Ver en la web ↗', '/#numeros'));
+    if (d.status !== 'draft') acts.push(btn('Compartir tabla', shareDialog));
     acts.push(btn('Actualizar', () => void refresh().then(() => say('Actualizado.')).catch((e) => say(e.message, false))));
     return h('div', { class: 'card adm-draw' },
       h('div', { class: 'adm-draw-top' }, sel, badge(finished ? `Finalizado · ${d.winning_number}` : STATUS_LABEL[d.status], d.status === 'open' ? 'ok' : finished ? 'done' : d.status === 'closed' ? 'off' : 'warn')),
@@ -742,7 +917,7 @@ function build(kit: Kit) {
     }
     const body = tab === 'reservas' ? reservationsTab() : tab === 'historial' ? historyTab() : boardTab();
     const banner = data.migrated ? null : h('div', { class: 'adm-err' }, 'Falta ejecutar la migración 0003 en Supabase (SQL Editor). Mientras tanto no se puede finalizar sorteos ni ver los ganadores y las estadísticas.');
-    content.replaceChildren(...[banner, headerCard(), statsRow(), tabsBar(), h('div', { class: 'card adm-body' }, body)].filter(Boolean) as Node[]);
+    content.replaceChildren(...[banner, headerCard(), statsRow(), searchBar(), tabsBar(), h('div', { class: 'card adm-body' }, body)].filter(Boolean) as Node[]);
   }
 
   /* ---------- Vista: crear / editar sorteo ---------- */
