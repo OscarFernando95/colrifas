@@ -85,5 +85,12 @@
     }
   ],
   "drawsTotal": 4,
-  "testimonials": []
+  "testimonials": [
+    {
+      "id": "testimonio-mxt6c6j0",
+      "name": "Ganador: Everlides",
+      "text": "",
+      "image": "/evidencias/mxt6d3bm-60526392.jpg"
+    }
+  ]
 }
