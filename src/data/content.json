@@ -50,9 +50,25 @@
         "/evidencias/mxt5nlwx-464d8104.jpg",
         "/evidencias/mxt5nr8c-480fc9ce.jpg"
       ]
+    },
+    {
+      "id": "sorteo-mxt5w4dv",
+      "date": "2026-11-17",
+      "number": "8566",
+      "note": "",
+      "results": {
+        "last2": {
+          "prize": "100000",
+          "winner": "@⁨~𝓙𝓮𝓷𝓷"
+        }
+      },
+      "images": [
+        "/evidencias/mxt5xez2-d66f0906.jpg",
+        "/evidencias/mxt5xl3m-43b32ebb.jpg"
+      ]
     }
   ],
-  "drawsTotal": 2,
+  "drawsTotal": 3,
   "testimonials": [
     {
       "id": "testimonio-mwmvrczg",
