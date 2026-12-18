@@ -85,12 +85,5 @@
     }
   ],
   "drawsTotal": 4,
-  "testimonials": [
-    {
-      "id": "testimonio-mwmvrczg",
-      "name": "Jennifer",
-      "text": "Ganadora de 100k",
-      "image": "/evidencias/mwmvs6t5-3779e8bb.jpg"
-    }
-  ]
+  "testimonials": []
 }
