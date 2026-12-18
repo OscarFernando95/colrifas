@@ -10,7 +10,7 @@ type State = 'available' | 'held' | 'reserved' | 'paid';
 interface Cell { state: State; mine: boolean; until: number | null }
 interface DrawInfo {
   id: string; name: string; date: string; price: number;
-  prizes: Record<PrizeKey, string>; holdMinutes: number; reservationHours: number; maxNumbers: number; closesAt: string | null; teamPhone: string | null;
+  prizes: Record<PrizeKey, string>; holdMinutes: number; reservationHours: number; maxNumbers: number; closesAt: string | null; teamPhone: string | null; drawAt: string | null;
   /** true: se puede elegir números. false: venta cerrada, el sorteo sigue en curso. */
   saleOpen: boolean;
 }
@@ -75,6 +75,56 @@ function init(root: HTMLElement) {
     toastTimer = window.setTimeout(() => toastEl.classList.remove('is-on'), 4200);
   };
 
+  /* ---------- Cuenta regresiva hasta la hora del sorteo ---------- */
+  const countEl = q('[data-n-count]'), gridEl = q('[data-c-grid]'), liveEl = q('[data-c-live]');
+  const eyebrowEl = q('[data-c-eyebrow]'), whenEl = q('[data-c-when]'), hourEl = q('[data-c-hour]');
+  const unitEls = Object.fromEntries((['d', 'h', 'm', 's'] as const).map((k) => [k, q(`[data-c-v="${k}"]`)]));
+  const secBar = q('[data-u="s"]');
+  const AFTER_MS = 12 * 3_600_000; // pasadas 12 horas sin que el equipo cierre el sorteo, el aviso de "en juego" ya sobra
+  let dueAt = 0, shownText = '';
+  const day = (ms: number) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(ms);
+
+  function setCountdown(d: DrawInfo) {
+    dueAt = d.drawAt ? Date.parse(d.drawAt) : 0;
+    shownText = '';
+    if (dueAt) {
+      const f = new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Bogota' }).format(dueAt);
+      const h = new Intl.DateTimeFormat('es-CO', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' }).format(dueAt);
+      whenEl.textContent = `${f.charAt(0).toUpperCase()}${f.slice(1)}`;
+      hourEl.textContent = h;
+    }
+    tickCountdown();
+  }
+  function tickCountdown() {
+    const now = Date.now() + offset;
+    const left = dueAt - now;
+    if (!dueAt || left < -AFTER_MS) { countEl.hidden = true; return; }
+    countEl.hidden = false;
+    const over = left <= 0;
+    gridEl.hidden = over;
+    liveEl.hidden = !over;
+    countEl.classList.toggle('is-low', !over && left < 3_600_000);
+    eyebrowEl.textContent = over ? 'Sorteo en juego' : day(now) === day(dueAt) ? '¡Hoy se juega!' : 'Faltan para el sorteo';
+    if (over) return;
+    const s = Math.floor(left / 1000);
+    const v = { d: Math.floor(s / 86400), h: Math.floor((s % 86400) / 3600), m: Math.floor((s % 3600) / 60), s: s % 60 };
+    for (const k of ['d', 'h', 'm', 's'] as const) {
+      const text = pad(v[k]);
+      const el = unitEls[k];
+      if (el.textContent !== text) {
+        el.textContent = text;
+        el.classList.remove('tick');
+        void el.offsetWidth; // reinicia la animación aunque el cambio sea consecutivo
+        el.classList.add('tick');
+      }
+    }
+    secBar.style.setProperty('--p', `${(v.s / 59) * 100}%`);
+    // Para lectores de pantalla: una frase por minuto, no un anuncio cada segundo.
+    const phrase = `Faltan ${v.d} días, ${v.h} horas y ${v.m} minutos para el sorteo.`;
+    if (phrase !== shownText) { shownText = phrase; gridEl.setAttribute('aria-label', phrase); }
+  }
+  window.setInterval(() => { if (!root!.hidden) tickCountdown(); }, 1000);
+
   /* ---------- Mostrar / ocultar la sección según haya sorteo abierto ---------- */
   /** Textos y aspecto según el sorteo esté vendiendo o con la venta cerrada. */
   function setMode(d: DrawInfo) {
@@ -104,6 +154,7 @@ function init(root: HTMLElement) {
     if (sig === drawSig) return;
     drawSig = sig;
     setMode(d);
+    setCountdown(d);
     q('[data-n-date]').textContent = fmtDate(d.date);
     q('[data-n-price]').textContent = peso(d.price);
     q('[data-n-max]').textContent = String(d.maxNumbers);

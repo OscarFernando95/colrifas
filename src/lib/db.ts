@@ -64,6 +64,8 @@ export interface PublicDraw {
   prizes: { last2: string; first2: string; middle2: string };
   holdMinutes: number; reservationHours: number; maxNumbers: number;
   closesAt: string | null; teamPhone: string | null;
+  /** Momento exacto del sorteo (ISO), o null si el equipo no le puso hora. */
+  drawAt: string | null;
   /** true: se puede elegir números. false: la venta está cerrada pero el sorteo sigue en curso. */
   saleOpen: boolean;
 }
@@ -76,11 +78,11 @@ type Row = Record<string, any>;
 async function fetchDraws(filter: (q: any) => any): Promise<Row[]> {
   const base = 'id,name,draw_date,price_per_number,prize_last2,prize_first2,prize_middle2,hold_minutes,reservation_hours,max_numbers_per_reservation,status';
   let last: unknown = null;
-  for (const cols of [`${base},closes_at,team_numbers(phone)`, `${base},closes_at`, base]) {
+  for (const cols of [`${base},draw_time,closes_at,team_numbers(phone)`, `${base},closes_at,team_numbers(phone)`, `${base},closes_at`, base]) {
     const { data, error } = await filter(db().from('draws').select(cols));
     if (!error) return (data ?? []) as Row[];
     last = error;
-    if (!/closes_at|team_number/.test((error as { message?: string }).message ?? '')) break;
+    if (!/closes_at|team_number|draw_time/.test((error as { message?: string }).message ?? '')) break;
   }
   throw last;
 }
@@ -90,6 +92,8 @@ const toPublic = (r: Row): PublicDraw => ({
   prizes: { last2: r.prize_last2 ?? '', first2: r.prize_first2 ?? '', middle2: r.prize_middle2 ?? '' },
   holdMinutes: r.hold_minutes, reservationHours: r.reservation_hours, maxNumbers: r.max_numbers_per_reservation,
   closesAt: r.closes_at ?? null, teamPhone: r.team_numbers?.phone ?? null,
+  // Fecha + hora de Colombia (UTC-5, sin horario de verano).
+  drawAt: r.draw_time ? new Date(`${r.draw_date}T${String(r.draw_time).slice(0, 8)}-05:00`).toISOString() : null,
   // Abierto en la base de datos y sin haber pasado su hora de cierre automático.
   saleOpen: r.status === 'open' && !(r.closes_at && Date.parse(r.closes_at) <= Date.now()),
 });

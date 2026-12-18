@@ -77,6 +77,14 @@ function closesAtOf(v: unknown): { ok: true; value?: string | null } | { ok: fal
   return { ok: true, value: new Date(v).toISOString() };
 }
 
+/** undefined = no tocar · '' = quitar la hora · 'HH:MM' = hora del sorteo en Colombia. */
+function timeOf(v: unknown): { ok: true; value?: string | null } | { ok: false; error: string } {
+  if (v === undefined) return { ok: true };
+  if (v === '' || v === null) return { ok: true, value: null };
+  if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) return { ok: false, error: 'La hora del sorteo no es válida.' };
+  return { ok: true, value: v };
+}
+
 function drawFields(b: any): { ok: true; row: Record<string, unknown> } | { ok: false; error: string } {
   const name = strIn(b?.name, 80), date = strIn(b?.date, 10);
   const price = intIn(b?.price, 1, 10_000_000);
@@ -90,6 +98,8 @@ function drawFields(b: any): { ok: true; row: Record<string, unknown> } | { ok: 
   if (prizes.some((p) => p === null)) return { ok: false, error: 'Revisa los premios.' };
   const closes = closesAtOf(b?.closesAt);
   if (!closes.ok) return closes;
+  const time = timeOf(b?.time);
+  if (!time.ok) return time;
   // undefined solo cuando la migración 0004 aún no está; si no, elegir el número es obligatorio.
   const team = b?.teamNumberId;
   if (team !== undefined && !(typeof team === 'string' && UUID.test(team))) return { ok: false, error: 'Elige a qué WhatsApp llegan las reservas.' };
@@ -97,6 +107,7 @@ function drawFields(b: any): { ok: true; row: Record<string, unknown> } | { ok: 
     ok: true,
     row: {
       ...(closes.value !== undefined ? { closes_at: closes.value } : {}),
+      ...(time.value !== undefined ? { draw_time: time.value } : {}),
       ...(team !== undefined ? { team_number_id: team } : {}),
       name, draw_date: date, price_per_number: price, hold_minutes: hold, reservation_hours: hours,
       max_numbers_per_reservation: max, max_unpaid_per_contact: unpaid,
@@ -121,15 +132,20 @@ export const POST: APIRoute = async ({ request, cookies }) => {
     if (action === 'save_draw') {
       const f = drawFields(b);
       if (!f.ok) return fail(f.error);
-      if (typeof b.id === 'string') {
-        if (!UUID.test(b.id)) return fail('Sorteo inválido.');
-        const { error } = await db().from('draws').update(f.row).eq('id', b.id);
-        if (error) throw error;
-        return json({ ok: true, id: b.id });
+      if (typeof b.id === 'string' && !UUID.test(b.id)) return fail('Sorteo inválido.');
+      // Si la migración 0007 (hora del sorteo) aún no se ejecutó, se guarda todo lo demás y se avisa.
+      const write = (row: Record<string, unknown>) => (typeof b.id === 'string'
+        ? db().from('draws').update(row).eq('id', b.id).select('id').single()
+        : db().from('draws').insert({ ...row, status: 'draft' }).select('id').single());
+      let res = await write(f.row);
+      let timeSaved = true;
+      if (res.error && 'draw_time' in f.row && /draw_time/.test(res.error.message ?? '')) {
+        const { draw_time: _skip, ...rest } = f.row;
+        res = await write(rest);
+        timeSaved = false;
       }
-      const { data, error } = await db().from('draws').insert({ ...f.row, status: 'draft' }).select('id').single();
-      if (error) throw error;
-      return json({ ok: true, id: data.id });
+      if (res.error) throw res.error;
+      return json({ ok: true, id: res.data.id, timeSaved });
     }
     // --- Números de WhatsApp del equipo ---
     if (action === 'save_number') {

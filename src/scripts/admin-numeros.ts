@@ -10,7 +10,7 @@ interface Num { number: number; status: Status; reservation_id: string | null; p
 interface Res { id: string; code: string; customer_name: string; contact: string; contact_key: string; country_code: string; source: 'web' | 'admin'; created_at: string }
 interface Draw {
   id: string; name: string; draw_date: string; price_per_number: number; status: 'draft' | 'open' | 'closed' | 'finished';
-  team_number_id?: string | null; closes_at?: string | null; finished_at?: string | null; winning_number?: string | null;
+  team_number_id?: string | null; closes_at?: string | null; draw_time?: string | null; finished_at?: string | null; winning_number?: string | null;
   final_board?: Record<string, { status: Status; paid: number; res: string | null; code: string | null; name: string | null; contact: string | null; country: string | null; key: string | null }> | null;
   prize_last2: string | null; prize_first2: string | null; prize_middle2: string | null;
   hold_minutes: number; reservation_hours: number; max_numbers_per_reservation: number; max_unpaid_per_contact: number;
@@ -27,6 +27,9 @@ type Kit = any;
 const pad = (n: number) => String(n).padStart(2, '0');
 const peso = (n: number) => '$' + Math.round(n).toLocaleString('es-CO');
 const list = (nums: number[]) => [...nums].sort((a, b) => a - b).map(pad).join(', ');
+/** "22:00:00" → "10:00 p. m." */
+const hourLabel = (t: string) => new Intl.DateTimeFormat('es-CO', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(new Date(`1970-01-01T${t.slice(0, 5)}:00Z`));
+const drawWhen = (d: { draw_date: string; draw_time?: string | null }) => (d.draw_time ? `${d.draw_date} · ${hourLabel(d.draw_time)}` : d.draw_date);
 const when = (iso: string) => new Intl.DateTimeFormat('es-CO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' }).format(new Date(iso));
 const STATUS_LABEL = { draft: 'Borrador · no se ve en la web', open: 'Venta abierta', closed: 'Venta cerrada', finished: 'Finalizado' } as const;
 const PRIZE_ORDER = ['last2', 'first2', 'middle2'] as const;
@@ -598,7 +601,7 @@ function build(kit: Kit) {
     });
 
     void renderBoardImage({
-      company: 'COLRIFAS', name: d.name, dateLabel: fmtDate(d.draw_date), price: d.price_per_number, taken,
+      company: 'COLRIFAS', name: d.name, dateLabel: d.draw_time ? `${fmtDate(d.draw_date)} · ${hourLabel(d.draw_time)}` : fmtDate(d.draw_date), price: d.price_per_number, taken,
       prizes: [d.prize_first2 && `2 Primeras: ${prize(d.prize_first2)}`, d.prize_middle2 && `2 Medio: ${prize(d.prize_middle2)}`, d.prize_last2 && `2 Últimas: ${prize(d.prize_last2)}`].filter(Boolean) as string[],
       logoUrl: '/img/logo-colrifas-grande.png',
     }).then((b) => {
@@ -750,7 +753,7 @@ function build(kit: Kit) {
     const team = data!.teamNumbers?.find((t) => t.id === d.team_number_id);
     return h('article', { class: 'adm-res' },
       h('div', { class: 'adm-res-top' },
-        h('div', { class: 'adm-who' }, h('b', {}, d.name), h('span', {}, `${d.draw_date} · ${peso(d.price_per_number)} por número${team ? ` · ${team.label}` : ''}`)),
+        h('div', { class: 'adm-who' }, h('b', {}, d.name), h('span', {}, `${drawWhen(d)} · ${peso(d.price_per_number)} por número${team ? ` · ${team.label}` : ''}`)),
         badge(d.status === 'finished' ? `Finalizado · ${d.winning_number}` : STATUS_LABEL[d.status], d.status === 'open' ? 'ok' : d.status === 'finished' ? 'done' : d.status === 'closed' ? 'off' : 'warn')),
       sm ? h('p', { class: 'adm-money' }, h('span', {}, `Recaudado ${peso(Number(sm.collected))}`), h('span', {}, `${sm.numbers_paid} pagados`), d.status === 'finished' ? null : h('span', {}, `${sm.numbers_reserved} reservados`), h('span', {}, `${sm.customers} clientes`)) : null,
       d.status === 'open' && d.closes_at ? h('p', { class: 'hint', style: 'margin:0' }, `La venta cierra sola ${when(d.closes_at)}`) : null,
@@ -845,7 +848,7 @@ function build(kit: Kit) {
 
   function headerCard() {
     const d = data!.draw!;
-    const sel = h('select', { 'aria-label': 'Sorteo' }, data!.draws.map((x) => h('option', { value: x.id, selected: x.id === d.id }, `${x.name} · ${x.draw_date}`)));
+    const sel = h('select', { 'aria-label': 'Sorteo' }, data!.draws.map((x) => h('option', { value: x.id, selected: x.id === d.id }, `${x.name} · ${drawWhen(x)}`)));
     sel.addEventListener('change', () => { drawId = sel.value; picked.clear(); selectMode = false; void load().then(paint).catch((e) => say(e.message, false)); });
     const finished = d.status === 'finished';
     const prizes = [d.prize_last2, d.prize_first2, d.prize_middle2].filter(Boolean).length;
@@ -928,6 +931,7 @@ function build(kit: Kit) {
       const inp = (v: unknown, attrs: Record<string, unknown> = {}) => h('input', { value: v ?? '', ...attrs });
       const name = inp(d.name ?? '', { maxLength: 80, placeholder: 'Ej: Sorteo del 20 de diciembre' });
       const date = inp(d.draw_date ?? new Date().toISOString().slice(0, 10), { type: 'date' });
+      const time = inp((d.draw_time ?? '').slice(0, 5), { type: 'time' });
       const pr = inp(d.price_per_number ?? 10000, { inputMode: 'numeric', placeholder: '10000' });
       const p1 = inp(d.prize_last2 ?? '', { maxLength: 120, placeholder: 'Ej: 200000 (vacío = no hay este premio)' });
       const p2 = inp(d.prize_first2 ?? '', { maxLength: 120, placeholder: 'Ej: 50000' });
@@ -955,7 +959,9 @@ function build(kit: Kit) {
       wrap.replaceChildren(h('div', { class: 'card' },
         h('h2', {}, editing ? 'Editar sorteo' : 'Nuevo sorteo'),
         h('p', { class: 'hint' }, 'Se crea como borrador: no aparece en la web hasta que abras la venta.'),
-        h('div', { class: 'row' }, h('label', {}, 'Nombre', name), h('label', {}, 'Fecha del sorteo', date)),
+        h('label', {}, 'Nombre', name),
+        h('div', { class: 'row' }, h('label', {}, 'Fecha del sorteo', date), h('label', {}, 'Hora del sorteo (hora de Colombia, opcional)', time)),
+        h('p', { class: 'hint', style: 'margin-top:-6px' }, 'Con la hora, la web muestra una cuenta regresiva hasta el sorteo. Sin hora, no se muestra cuenta regresiva.'),
         h('label', {}, 'Valor de cada número (COP)', pr),
         showCloses ? h('label', {}, 'Cierre automático de la venta (opcional, hora de Colombia)', closes) : null,
         showCloses ? h('p', { class: 'hint', style: 'margin-top:-6px' }, 'A esa hora la venta se cierra sola y la web deja de ofrecer el sorteo. Déjalo vacío para cerrarla tú.') : null,
@@ -977,13 +983,16 @@ function build(kit: Kit) {
           const body = {
             teamNumberId: team ? team.value : undefined,
             id: editing ? d.id : undefined, name: name.value, date: date.value, price: num(pr),
+            // Solo se manda si hay hora o si había una que se quiere quitar: así no falla antes de ejecutar la migración 0007.
+            time: time.value || d.draw_time ? time.value : undefined,
             prizes: { last2: p1.value, first2: p2.value, middle2: p3.value },
             holdMinutes: num(hold), reservationHours: num(hrs), maxNumbers: num(max), maxUnpaid: num(unpaid),
             closesAt: showCloses ? (closes.value ? new Date(`${closes.value}:00-05:00`).toISOString() : '') : undefined,
           };
           const r = await api('/api/admin/numeros', { action: 'save_draw', ...body });
           drawId = r.id;
-          say('Sorteo guardado.');
+          if (r.timeSaved === false) say('Sorteo guardado, pero la hora NO: falta ejecutar la migración 0007 en Supabase (SQL Editor).', false);
+          else say('Sorteo guardado.');
           go('#numeros/tablero');
         }, '#numeros', 'Guardar sorteo')));
     };
