@@ -1,6 +1,13 @@
 {
   "whatsappUrl": "https://chat.whatsapp.com/BxfHQdoM5yj2cQxKMkxbb4?s=cl&p=a&iam=2",
-  "nextDraw": null,
+  "nextDraw": {
+    "id": "sorteo-mxt8eiry",
+    "date": "2026-12-19",
+    "prizes": {
+      "last2": "50000"
+    },
+    "note": "Sorteo 1er número GRÁTIS"
+  },
   "draws": [
     {
       "id": "sorteo-mxt4pu92",
