@@ -1,14 +1,32 @@
 {
   "whatsappUrl": "https://chat.whatsapp.com/BxfHQdoM5yj2cQxKMkxbb4?s=cl&p=a&iam=2",
-  "nextDraw": {
-    "id": "sorteo-mxt8eiry",
-    "date": "2026-12-19",
-    "prizes": {
-      "last2": "50000"
-    },
-    "note": "Sorteo 1er número GRÁTIS"
-  },
+  "nextDraw": null,
   "draws": [
+    {
+      "id": "sorteo-mxw2nif2",
+      "date": "2026-12-19",
+      "number": "4406",
+      "note": "",
+      "results": {
+        "last2": {
+          "prize": "50000",
+          "winner": "324•••4528"
+        },
+        "first2": {
+          "prize": "Número Grátis",
+          "winner": "@flor8412"
+        },
+        "middle2": {
+          "prize": "Número Grátis",
+          "winner": "323•••8925"
+        }
+      },
+      "images": [
+        "/evidencias/mxw2pgdg-a38a52fe.jpg",
+        "/evidencias/mxw2phs9-e15c7b54.jpg",
+        "/evidencias/mxw2pijo-de1df1bc.jpg"
+      ]
+    },
     {
       "id": "sorteo-mxt4pu92",
       "date": "2026-12-17",
@@ -91,7 +109,7 @@
       ]
     }
   ],
-  "drawsTotal": 4,
+  "drawsTotal": 5,
   "testimonials": [
     {
       "id": "testimonio-mxt82fmo",
