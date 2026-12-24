@@ -128,6 +128,20 @@ Astro.response.headers.set('x-robots-tag', 'noindex, nofollow');
       .adm-err { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; color: var(--bad); background: #fdecea; border: 1px solid #f3b8b2; font-size: .92rem; }
       .adm-err[hidden] { display: none; }
       .adm-check { display: flex; align-items: center; gap: 10px; color: var(--ink); }
+      .adm-switch { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: #fcfbf8; cursor: pointer; position: relative; margin: 6px 0 0; }
+      .adm-switch:has(input:checked) { border-color: var(--gold); background: var(--gold-soft); }
+      .adm-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+      .adm-track { flex: none; width: 52px; height: 30px; border-radius: 99px; background: #c9c6bd; position: relative; transition: background .2s; }
+      .adm-track::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.3); transition: transform .2s; }
+      .adm-switch input:checked + .adm-track { background: var(--ok); }
+      .adm-switch input:checked + .adm-track::after { transform: translateX(22px); }
+      .adm-switch input:focus-visible + .adm-track { outline: 2px solid var(--gold); outline-offset: 3px; }
+      .adm-switch-text { display: grid; gap: 2px; }
+      .adm-switch-text b { font-size: .88rem; color: var(--muted); }
+      .adm-switch input:checked ~ .adm-switch-text b { color: var(--ok); }
+      .adm-note-change { margin: 8px 0 0; padding: 10px 12px; border-radius: 10px; background: #fff4d6; border: 1px solid #ecd28a; font-size: .92rem; }
+      .adm-note-change[hidden] { display: none; }
+      label.adm-off { opacity: .5; }
       .adm-check input, .adm-num input { width: auto; margin: 0; accent-color: var(--gold); }
       dialog.adm-dlg { border: 0; border-radius: 18px; padding: 22px; width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; color: var(--ink); background: var(--card); box-shadow: 0 30px 80px rgba(0,0,0,.35); }
       dialog.adm-dlg.wide { width: min(640px, calc(100vw - 24px)); }

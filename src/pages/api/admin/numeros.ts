@@ -137,15 +137,34 @@ export const POST: APIRoute = async ({ request, cookies }) => {
       const write = (row: Record<string, unknown>) => (typeof b.id === 'string'
         ? db().from('draws').update(row).eq('id', b.id).select('id').single()
         : db().from('draws').insert({ ...row, status: 'draft' }).select('id').single());
-      let res = await write(f.row);
-      let timeSaved = true;
-      if (res.error && 'draw_time' in f.row && /draw_time/.test(res.error.message ?? '')) {
-        const { draw_time: _skip, ...rest } = f.row;
-        res = await write(rest);
-        timeSaved = false;
+      // Vencimiento automático (migración 0008). En un sorteo nuevo va dentro de la fila; en uno existente lo cambia la función
+      // SQL, que además ajusta las reservas que ya hay. Sin la migración, se guarda todo lo demás y se avisa.
+      const editing = typeof b.id === 'string';
+      const auto = typeof b.autoRelease === 'boolean' ? b.autoRelease : undefined;
+      const row: Record<string, unknown> = { ...f.row, ...(!editing && auto !== undefined ? { auto_release: auto } : {}) };
+      let res = await write(row);
+      let timeSaved = true, autoSaved = true;
+      // Cada columna de una migración pendiente se quita del guardado si la base aún no la tiene.
+      for (const col of ['draw_time', 'auto_release'] as const) {
+        if (!res.error || !(col in row) || !new RegExp(col).test(res.error.message ?? '')) continue;
+        delete row[col];
+        res = await write(row);
+        if (col === 'draw_time') timeSaved = false;
+        else autoSaved = auto !== false; // sin la migración todo vence como siempre: solo avisa si pidieron apagarlo
       }
       if (res.error) throw res.error;
-      return json({ ok: true, id: res.data.id, timeSaved });
+      let released = 0;
+      if (editing && auto !== undefined) {
+        const cur = await db().from('draws').select('*').eq('id', b.id).single();
+        if (cur.error) throw cur.error;
+        if (!('auto_release' in cur.data)) autoSaved = auto !== false;
+        else {
+          const r = await db().rpc('admin_set_auto_release', { p_draw: b.id, p_on: auto, p_actor: actor });
+          if (r.error) throw r.error;
+          released = Number(r.data) || 0;
+        }
+      }
+      return json({ ok: true, id: res.data.id, timeSaved, autoSaved, adjusted: released });
     }
     // --- Números de WhatsApp del equipo ---
     if (action === 'save_number') {

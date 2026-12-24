@@ -10,7 +10,7 @@ type State = 'available' | 'held' | 'reserved' | 'paid';
 interface Cell { state: State; mine: boolean; until: number | null }
 interface DrawInfo {
   id: string; name: string; date: string; price: number;
-  prizes: Record<PrizeKey, string>; holdMinutes: number; reservationHours: number; maxNumbers: number; closesAt: string | null; teamPhone: string | null; drawAt: string | null;
+  prizes: Record<PrizeKey, string>; holdMinutes: number; reservationHours: number; autoRelease: boolean; maxNumbers: number; closesAt: string | null; teamPhone: string | null; drawAt: string | null;
   /** true: se puede elegir números. false: venta cerrada, el sorteo sigue en curso. */
   saleOpen: boolean;
 }
@@ -579,7 +579,9 @@ function init(root: HTMLElement) {
     q('[data-n-done-nums]').textContent = list(r.numbers);
     q('[data-n-done-total]').textContent = peso(r.total);
     const hours = draw?.reservationHours ?? 24;
+    // Sin vencimiento automático no se promete un plazo: se dice solo que quedan guardados.
     const span = hours % 24 === 0 ? `${hours / 24} ${hours === 24 ? 'día' : 'días'}` : `${hours} horas`;
+    const kept = draw?.autoRelease === false ? 'Tus números quedan guardados.' : `Tus números quedan guardados por ${span}.`;
     const link = q<HTMLAnchorElement>('[data-n-wa]');
     const label = q('[data-n-wa-label]');
     const to = r.teamPhone || team; // el número elegido para el sorteo; si no tiene, el general de site.ts
@@ -587,7 +589,7 @@ function init(root: HTMLElement) {
       // api.whatsapp.com/send y no wa.me: wa.me cambia cada emoji por "�" al redirigir; este enlace los conserva.
       link.href = `https://api.whatsapp.com/send?phone=${to}&text=${encodeURIComponent(messageFor(r))}`;
       label.textContent = 'Enviar por WhatsApp';
-      q('[data-n-done-note]').textContent = `Falta un paso: envía el mensaje en WhatsApp y te indicamos cómo pagar. Si no se abrió solo, toca el botón. Tus números quedan guardados por ${span}.`;
+      q('[data-n-done-note]').textContent = `Falta un paso: envía el mensaje en WhatsApp y te indicamos cómo pagar. Si no se abrió solo, toca el botón. ${kept}`;
       // Se abre solo, en esta misma pestaña: una ventana nueva después de esperar al servidor la bloquean los navegadores.
       // La pausa deja ver que la reserva quedó hecha.
       waTimer = window.setTimeout(() => { window.location.href = link.href; }, 900);
@@ -595,7 +597,7 @@ function init(root: HTMLElement) {
       // Aún sin WhatsApp del equipo: se copia la reserva y se envía en el grupo.
       link.href = group;
       label.textContent = 'Abrir el grupo de WhatsApp';
-      q('[data-n-done-note]').textContent = `Copia tu reserva y envíala en el grupo para que te indiquen cómo pagar. Tus números quedan guardados por ${span}.`;
+      q('[data-n-done-note]').textContent = `Copia tu reserva y envíala en el grupo para que te indiquen cómo pagar. ${kept}`;
     }
     panelScrollTop();
   }

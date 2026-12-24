@@ -14,6 +14,8 @@ interface Draw {
   final_board?: Record<string, { status: Status; paid: number; res: string | null; code: string | null; name: string | null; contact: string | null; country: string | null; key: string | null }> | null;
   prize_last2: string | null; prize_first2: string | null; prize_middle2: string | null;
   hold_minutes: number; reservation_hours: number; max_numbers_per_reservation: number; max_unpaid_per_contact: number;
+  /** Migración 0008. Ausente = aún no se ejecutó (todo vence, como siempre). */
+  auto_release?: boolean;
 }
 interface Audit { id: number; at: string; actor: string; action: string; numbers: number[] | null; reservation_id: string | null; detail: any }
 interface Winner { draw_id: string; prize_key: 'last2' | 'first2' | 'middle2'; number: number; prize: string; reservation_id: string | null; customer_name: string | null; contact: string | null; country_code: string | null; contact_key: string | null; holder_status: 'paid' | 'reserved' | 'free' }
@@ -42,7 +44,7 @@ const publicWinner = (contact: string | null) => (!contact ? '' : isUsername(con
 const ACTION_LABEL: Record<string, string> = {
   reservar: 'Reserva desde la web', asignar: 'Asignó números', pagar: 'Marcó pagado', abono: 'Registró un abono',
   eliminar_sorteo: 'Eliminó un sorteo', finalizar: 'Finalizó el sorteo', corregir_resultado: 'Corrigió el resultado de la lotería',
-  liberar: 'Liberó números', extender: 'Cambió el vencimiento', reserva_expirada: 'Reserva vencida (se liberó sola)', editar_cliente: 'Corrigió datos del cliente',
+  liberar: 'Liberó números', extender: 'Cambió el vencimiento', reserva_expirada: 'Reserva vencida (se liberó sola)', vencimiento_auto: 'Cambió el vencimiento automático del sorteo', editar_cliente: 'Corrigió datos del cliente',
 };
 
 declare global { interface Window { AdminModules?: Record<string, (kit: Kit) => unknown> } }
@@ -854,7 +856,7 @@ function build(kit: Kit) {
     const prizes = [d.prize_last2, d.prize_first2, d.prize_middle2].filter(Boolean).length;
     const info = finished
       ? `Resultado de la lotería: ${d.winning_number} · finalizado ${d.finished_at ? when(d.finished_at) : ''} · ${peso(d.price_per_number)} por número`
-      : `${peso(d.price_per_number)} por número · ${prizes} premio(s) · retención ${d.hold_minutes} min · reservas vencen en ${d.reservation_hours} h · máx. ${d.max_numbers_per_reservation} por reserva${d.status === 'open' && d.closes_at ? ` · la venta cierra sola ${when(d.closes_at)}` : ''}`;
+      : `${peso(d.price_per_number)} por número · ${prizes} premio(s) · retención ${d.hold_minutes} min · ${d.auto_release === false ? 'las reservas no vencen (las libera el equipo)' : `reservas vencen en ${d.reservation_hours} h`} · máx. ${d.max_numbers_per_reservation} por reserva${d.status === 'open' && d.closes_at ? ` · la venta cierra sola ${when(d.closes_at)}` : ''}`;
     const canFinish = data!.migrated;
     const acts: (Node | null)[] = [];
     if (d.status === 'draft') acts.push(setStatus('Abrir venta', 'open', 'Venta abierta: ya se ve en la web.', undefined, true));
@@ -937,7 +939,29 @@ function build(kit: Kit) {
       const p2 = inp(d.prize_first2 ?? '', { maxLength: 120, placeholder: 'Ej: 50000' });
       const p3 = inp(d.prize_middle2 ?? '', { maxLength: 120, placeholder: 'Ej: 50000' });
       const hold = inp(d.hold_minutes ?? 5, { inputMode: 'numeric' });
-      const hrs = inp(d.reservation_hours ?? 24, { inputMode: 'numeric' });
+      const hrs = inp(d.reservation_hours ?? 24, { inputMode: 'numeric' }) as HTMLInputElement;
+      // Vencimiento automático: en un sorteo nuevo arranca apagado; en uno existente, como esté (sin la migración 0008, encendido).
+      const wasAuto = editing ? d.auto_release !== false : false;
+      const auto = h('input', { type: 'checkbox', checked: wasAuto, role: 'switch', class: 'adm-switch-input' }) as HTMLInputElement;
+      const autoState = h('b', {}, '');
+      const autoHint = h('p', { class: 'hint', style: 'margin:6px 0 0' }, '');
+      const autoChange = h('p', { class: 'adm-note-change', hidden: true }, '');
+      const syncAuto = () => {
+        autoState.textContent = auto.checked ? 'Activado' : 'Desactivado';
+        autoHint.textContent = auto.checked
+          ? 'Las reservas sin pagar se liberan solas pasado el tiempo que pongas abajo.'
+          : 'Las reservas no vencen: un número solo queda libre cuando el equipo lo libera a mano (así siempre se sabe quién lo liberó).';
+        hrs.disabled = !auto.checked;
+        hrs.closest('label')?.classList.toggle('adm-off', !auto.checked);
+        const changed = editing && auto.checked !== wasAuto;
+        autoChange.hidden = !changed;
+        autoChange.textContent = !changed ? '' : auto.checked
+          ? 'Al guardar, las reservas sin pagar que ya existen en este sorteo empezarán a vencer: el tiempo cuenta desde ese momento.'
+          : 'Al guardar, las reservas sin pagar que ya existen en este sorteo dejarán de vencer.';
+      };
+      auto.addEventListener('change', syncAuto);
+      const autoSwitch = h('label', { class: 'adm-switch' }, auto, h('span', { class: 'adm-track', 'aria-hidden': 'true' }),
+        h('span', { class: 'adm-switch-text' }, h('strong', {}, 'Vencimiento automático de reservas'), autoState));
       const max = inp(d.max_numbers_per_reservation ?? 10, { inputMode: 'numeric' });
       const unpaid = inp(d.max_unpaid_per_contact ?? 20, { inputMode: 'numeric' });
       const showCloses = data?.migrated !== false;
@@ -972,6 +996,7 @@ function build(kit: Kit) {
         h('div', { class: 'row' }, h('label', {}, 'Dos últimas cifras', p1), h('label', {}, 'Dos primeras cifras', p2)),
         h('label', {}, 'Dos del medio', p3),
         h('h3', {}, 'Reglas de la venta'),
+        autoSwitch, autoHint, autoChange,
         h('div', { class: 'row' },
           h('label', {}, 'Minutos que se guarda la selección mientras el cliente llena sus datos', hold),
           h('label', {}, 'Horas que dura una reserva sin pagar antes de liberarse sola', hrs)),
@@ -986,15 +1011,18 @@ function build(kit: Kit) {
             // Solo se manda si hay hora o si había una que se quiere quitar: así no falla antes de ejecutar la migración 0007.
             time: time.value || d.draw_time ? time.value : undefined,
             prizes: { last2: p1.value, first2: p2.value, middle2: p3.value },
+            autoRelease: auto.checked,
             holdMinutes: num(hold), reservationHours: num(hrs), maxNumbers: num(max), maxUnpaid: num(unpaid),
             closesAt: showCloses ? (closes.value ? new Date(`${closes.value}:00-05:00`).toISOString() : '') : undefined,
           };
           const r = await api('/api/admin/numeros', { action: 'save_draw', ...body });
           drawId = r.id;
           if (r.timeSaved === false) say('Sorteo guardado, pero la hora NO: falta ejecutar la migración 0007 en Supabase (SQL Editor).', false);
-          else say('Sorteo guardado.');
+          else if (r.autoSaved === false) say('Sorteo guardado, pero el vencimiento NO: falta ejecutar la migración 0008 en Supabase (SQL Editor).', false);
+          else say(r.adjusted ? `Sorteo guardado. Se ajustó el vencimiento de ${r.adjusted} número(s) ya reservados.` : 'Sorteo guardado.');
           go('#numeros/tablero');
         }, '#numeros', 'Guardar sorteo')));
+      syncAuto();
     };
     if (editing) render(data!.draw!); else render({});
     return [kit.back('#numeros', '← Volver a números y reservas'), wrap];
