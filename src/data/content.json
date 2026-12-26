@@ -3,6 +3,31 @@
   "nextDraw": null,
   "draws": [
     {
+      "id": "sorteo-my3tru9g",
+      "date": "2026-12-24",
+      "number": "5142",
+      "note": "",
+      "results": {
+        "last2": {
+          "prize": "100000",
+          "winner": "⁦@yoiner.guzman⁩"
+        },
+        "first2": {
+          "prize": "Número Grátis",
+          "winner": "314•••6587"
+        },
+        "middle2": {
+          "prize": "Número Grátis",
+          "winner": "301•••8027"
+        }
+      },
+      "images": [
+        "/evidencias/my3ttsbx-b892c7c1.jpg",
+        "/evidencias/my3tttxf-a0299b87.jpg",
+        "/evidencias/my3ttuiy-e9023b49.jpg"
+      ]
+    },
+    {
       "id": "sorteo-mxw2nif2",
       "date": "2026-12-19",
       "number": "4406",
@@ -91,25 +116,9 @@
         "/evidencias/mxt5xez2-d66f0906.jpg",
         "/evidencias/mxt5xl3m-43b32ebb.jpg"
       ]
-    },
-    {
-      "id": "sorteo-mxt66xt8",
-      "date": "2026-11-06",
-      "number": "5609",
-      "note": "Esta fue una Dinámica GRÁTIS",
-      "results": {
-        "last2": {
-          "prize": "50000",
-          "winner": "314•••9568"
-        }
-      },
-      "images": [
-        "/evidencias/mxt69m8z-a102f033.jpg",
-        "/evidencias/mxt69r28-559ace99.jpg"
-      ]
     }
   ],
-  "drawsTotal": 5,
+  "drawsTotal": 6,
   "testimonials": [
     {
       "id": "testimonio-mxt82fmo",
